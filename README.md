@@ -522,3 +522,10 @@ private external configuration and health/readiness checks. Web hosting needs no
 Ollama or paid inference credentials. CI tests and smoke-tests the image before
 main-only GHCR publication. Operational migration/deployment and live M8 acceptance
 remain separate; no scheduling or server installation is included.
+
+LG4 adds owner-installed [automatic production deployment](docs/AUTOMATIC_DEPLOYMENT.md),
+adapted from Procurement Guru: validated-main publication receipts, immutable
+digests, a systemd poller, private backups, readiness checks and image rollback
+against current data. Installation and enabling require owner review and successful
+production count verification against the migration baseline; nothing deploys from
+the development checkout.

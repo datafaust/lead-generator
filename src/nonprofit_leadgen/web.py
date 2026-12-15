@@ -15,6 +15,7 @@ from flask import Flask, abort, current_app, g, redirect, render_template, reque
 from .research import history as research_history
 from .research_schema import SECTIONS as RESEARCH_SECTIONS, safe_url as safe_research_url
 from .config import load_project_env, allowed_hosts, ollama_enabled
+from .maintenance import active as maintenance_active
 from .economics import context, load_reference
 from .qualification import enriched_geography, OUTCOMES, PRIORITIES, load_config, rank_campaign, select_batch, set_override, suppress, validate_config
 from .campaigns import enroll
@@ -123,6 +124,8 @@ def create_app(db_path="data/nonprofits.db", *, review_directory=None):
         if request.endpoint is None:
             return
         if request.method not in ('GET', 'HEAD', 'OPTIONS'):
+            if maintenance_active():
+                abort(503)
             # TLS terminates at Tailscale Serve. Match the complete validated Host,
             # including a nonstandard port; never trust forwarded host headers.
             origins = {request.host_url.rstrip('/')}

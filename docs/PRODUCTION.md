@@ -1,5 +1,9 @@
 # Production packaging — Lead Generator
 
+For the subsequent owner-installed LG4 release engine/poller, see
+[automatic deployment](AUTOMATIC_DEPLOYMENT.md). Its installation and production
+count verification are separate from these original packaging rehearsals.
+
 This packages the existing application for owner-controlled private hosting. It
 reuses Procurement Guru's pinned Python/uv image, Gunicorn, Compose hardening and
 CI image promotion pattern. Internal package/module names, `nonprofit-leadgen`

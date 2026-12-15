@@ -1,3 +1,79 @@
+## LG4 — automatic production deployment (2026-12-15)
+
+Implemented on `feature/lg4-auto-deploy`, based on main `1bebc49` after the
+operator reported healthy schema-6 Compose hosting on qtb-server, private HTTPS
+8443 and backend 5055. This task did not inspect or modify that installation.
+Reference: Procurement Guru's `da61244` deployment/readiness engine in the requested
+checkout and its `9839f26` / `feat/pg-m7-auto-deploy` publication receipt and poller
+in the existing M7 worktree. Both reference checkouts remain unchanged.
+
+Reused fixed-repository digest/OCI contract admission, host flock, persistent web
+maintenance gate, private/fsynced transaction and configuration snapshots, verified
+SQLite backup, isolated CLI migration/WSGI rehearsal, unpublished trial, route and
+integrity readiness, activation and current-database image rollback. LG has no
+production nightly/background-job scheduler, so its reference-specific inhibition
+and operation-lock wrapper were omitted. Manual writers must respect deployment
+exclusion. Automatic releases retain schema 6 and identical schema definitions;
+future schema migrations need separate reviewed maintenance. Backups are never
+automatically restored and committed candidate writes survive image rollback.
+
+Main-only publication now writes a bot-created `lead-generator/image` status with
+the exact validated/pushed digest and run/attempt URL. The token gains only
+`statuses: write` beside existing publication permission. The owner-installed
+five-minute systemd poller requires current main, successful push workflow
+`455666170`, matching newest receipt and descendant history, refreshes admission,
+and delegates to the root engine. Public workflow identity was verified with one
+anonymous GitHub metadata GET; no credentials or organization data were sent.
+Failed/uncertain revisions are retained without automatic retries; nonterminal
+engine state latches suspension and requires explicit recovery/resume.
+
+Production count verification is a required initialization gate. The installed
+utility compares a consistent read-only snapshot of all 21 production table
+counts against a protected owner-provided schema-6 migration baseline. Missing,
+partial, mismatched or wrong-schema baselines prevent initialization; initialization
+also rechecks the selected revision. No production counts or baseline were accessed
+or fabricated here. **Do not enable the timer until owner-run count verification
+and independent review succeed.** Installation and operational acceptance remain
+separate; no production credentials were used or supplied to development/CI.
+
+Validation:
+
+- **267 targeted offline tests passed in 14.87 seconds**, covering publication/run
+  identity, stale/failed/pending releases, root delegation, locking, gate behavior
+  across lead/workspace mutations, baseline initialization failures, interrupted
+  transactions, no-restore rollback, sanitized failures, real Compose rendering,
+  plus existing production/configuration/web/foundation/review compatibility.
+- Built a baseline image from the exact `1bebc49` Git archive and the candidate
+  from the allowlisted context. Extended packaging Docker smoke passed unchanged:
+  invalid database rejection, schema-2 backup/migration/restore, Gunicorn routes,
+  HTTPS/8443 CSRF, runtime controls and committed-data persistence.
+- The new disposable deployment harness passed with 100 synthetic organizations:
+  baseline bootstrap and actual CLI backup/rehearsal; successful deployment;
+  real HTTP readiness-failure rollback preserving a committed candidate write;
+  future-schema rejection on the isolated copy; failed startup rollback; and
+  explicit recovery after interrupted replacement with no web container. Only
+  random local test projects were used; all test containers/volumes were removed.
+- Actionlint 1.7.11 passed without network access. systemd unit syntax passed using
+  a temporary executable substitute, not an installed production tool. Python
+  syntax, shell syntax and whitespace checks passed. No new dependencies; the
+  full regression suite and real-data migration rehearsal were not repeated.
+
+See [LG4 installation and recovery](docs/AUTOMATIC_DEPLOYMENT.md). Owner acceptance
+still covers root installation/configuration permissions, actual production counts,
+first hosted receipt publication/GHCR admission, systemd execution and HTTPS 8443.
+No merge, push, host installation, timer enabling, production access or deployment
+occurred. No paid API requests, contact acceptance or outbound messages occurred.
+
+Security review: only public GitHub release metadata is read by the poller; GHCR
+pull credentials stay owner-managed on the host, publication uses ephemeral CI
+credentials, and development agents receive neither. Backups/config snapshots stay
+private/local with no automatic pruning or upload. Helper networks are disabled;
+rehearsal alone receives read-only application configuration. Strict identities,
+argument arrays, protected installation, maintenance and durable intent address
+injection, exfiltration and write/recovery risks. Trusted repository/root ownership,
+manual writer coordination, storage capacity/off-host backups and owner acceptance
+remain necessary. Tests and metadata/contract labels do not guarantee security.
+
 ## Production startup review fix (2026-12-15)
 
 Addressed the independent review of `a8c64c6`: the production WSGI factory now

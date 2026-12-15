@@ -50,6 +50,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       packages: write
+      statuses: write
     steps:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
@@ -69,3 +70,27 @@ jobs:
           release=$(docker image inspect "$tag" --format '{{index .RepoDigests 0}}')
           # shellcheck disable=SC2016
           printf 'Source SHA: `%s`\n\nImage: `%s`\n\nDeploy by digest: `%s`\n' "$GITHUB_SHA" "$tag" "$release" >> "$GITHUB_STEP_SUMMARY"
+          # Public, revision-bound publication receipt; no host GitHub token needed.
+          export RELEASE_DIGEST="${release##*@}"
+          python3 - <<'PYTHON'
+          import json, os, re, urllib.request
+          digest = os.environ['RELEASE_DIGEST']
+          assert re.fullmatch(r'sha256:[0-9a-f]{64}', digest)
+          repo = os.environ['GITHUB_REPOSITORY']
+          run = os.environ['GITHUB_RUN_ID']
+          attempt = os.environ['GITHUB_RUN_ATTEMPT']
+          payload = json.dumps({
+              'state': 'success', 'context': 'lead-generator/image',
+              'description': digest,
+              'target_url': f'https://github.com/{repo}/actions/runs/{run}/attempts/{attempt}',
+          }).encode()
+          request = urllib.request.Request(
+              f'https://api.github.com/repos/{repo}/statuses/{os.environ["GITHUB_SHA"]}',
+              data=payload, headers={
+                  'Authorization': 'Bearer ' + os.environ['GHCR_TOKEN'],
+                  'Accept': 'application/vnd.github+json',
+                  'X-GitHub-Api-Version': '2022-11-28',
+              })
+          with urllib.request.urlopen(request, timeout=30) as response:
+              assert response.status == 201
+          PYTHON

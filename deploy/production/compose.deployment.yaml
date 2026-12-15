@@ -1,0 +1,14 @@
+# Owner installs at /srv/lead-generator/deployment/compose.deployment.yaml.
+services:
+  web:
+    environment:
+      LEAD_GENERATOR_REVIEW_DIRECTORY: ""
+      LEAD_GENERATOR_OLLAMA_ENABLED: "false"
+      LEAD_GENERATOR_MAINTENANCE_FILE: /run/lg-deployment/maintenance
+    volumes:
+      - type: bind
+        source: /srv/lead-generator/deployment/gate
+        target: /run/lg-deployment
+        read_only: true
+        bind:
+          create_host_path: false
