@@ -1,0 +1,71 @@
+name: Test and publish
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Install locked test environment
+        run: |
+          python -m pip install uv==0.13.5
+          uv sync --locked --extra web
+      - name: Offline tests with disposable state
+        run: uv run --locked --extra web python scripts/test-offline.py
+      - name: Build image
+        run: docker build --build-arg REVISION="$GITHUB_SHA" --tag lead-generator:ci .
+      - name: Smoke-test image and Compose with fixtures
+        env:
+          LEAD_GENERATOR_IMAGE: lead-generator:ci
+        run: scripts/smoke-docker.sh
+      - name: Save validated image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          docker save lead-generator:ci | gzip > validated-image.tar.gz
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: validated-image-${{ github.sha }}
+          path: validated-image.tar.gz
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    needs: validate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: validated-image-${{ github.sha }}
+      - name: Publish the exact validated image
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gunzip -c validated-image.tar.gz | docker load
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tag="$image:sha-$GITHUB_SHA"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          docker tag lead-generator:ci "$tag"
+          docker push "$tag"
+          release=$(docker image inspect "$tag" --format '{{index .RepoDigests 0}}')
+          # shellcheck disable=SC2016
+          printf 'Source SHA: `%s`\n\nImage: `%s`\n\nDeploy by digest: `%s`\n' "$GITHUB_SHA" "$tag" "$release" >> "$GITHUB_STEP_SUMMARY"

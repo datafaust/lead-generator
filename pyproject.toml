@@ -13,6 +13,9 @@ dependencies = [
 [project.scripts]
 nonprofit-leadgen = "nonprofit_leadgen.cli:main"
 
+[project.optional-dependencies]
+web = ["gunicorn>=27,<28"]
+
 [dependency-groups]
 dev = ["pytest>=8,<10"]
 
