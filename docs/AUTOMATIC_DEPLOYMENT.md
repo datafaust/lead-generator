@@ -30,21 +30,45 @@ repository becomes private, stop and review a separate credential change.
 The root-installed engine pulls only `ghcr.io/datafaust/lead-generator@sha256:...`,
 checks local digest presence, OCI source/revision, `schema6-v1` state contract and
 maintenance support. It uses a host flock, atomic/fsynced journals and a persistent
-maintenance gate. Web mutations return 503 under the gate; reads remain available.
-The original baseline is permitted as the previous image without the new gate
+maintenance gate. The gate also selects a root-installed Compose isolation overlay
+that removes all published web ports. During replacement, the backend is unavailable
+through the unchanged Tailscale HTTPS configuration. Application maintenance remains
+an additional control for images that support it. The original baseline is permitted as the previous image without the new gate
 label. No other legacy candidate exception is allowed.
 
-Under that lock, the engine drains/stops web, invokes the existing CLI's verified
+Under that lock, before stopping web, the engine checks host free space using the
+live read-only database page count, file size and WAL size. It requires six times
+that size plus 64 MiB on the deployment filesystem for backup copies, rehearsal
+copies, SQLite journals and working space. This is a capacity check, not a disk
+reservation; concurrent disk use can still cause a safe failure.
+
+The engine then drains/stops web, invokes the existing CLI's verified
 `backup` through a network-disabled helper, and saves a private durable host copy.
 The candidate runs `nonprofit-leadgen --db /tmp/rehearsal.sqlite3 migrate` and WSGI
-startup on an isolated copy, with no production volume or network. Any changed
+startup on an isolated copy, with no production volume or network. Backup and
+rehearsal scratch are private disk-backed bind mounts under `deployment/`, owned
+by container UID 10001 beneath root-controlled ancestors. There is no fixed tmpfs
+database ceiling. Capacity is checked again after backup (five backup sizes plus
+64 MiB); successful helper cleanup removes scratch, while interrupted rehearsal
+scratch may remain private in its transaction directory. Any changed
 schema or schema version is rejected. **Automatic LG4 releases retain schema 6**;
 future schema upgrades need a separately reviewed maintenance procedure.
 
 An unpublished trial against current data must pass image/mount checks, health,
 integrity/foreign keys, schema, list/research/imports/readiness and sample detail
-routes. Activation repeats readiness before clearing maintenance. Failure returns
+routes. Activation also has **no published ports**, including when activating the
+legacy baseline during rollback. A killed engine leaves this isolation in Docker
+container configuration, including across Docker/host restarts. Failure returns
 to the previous image against the **current database**, with the same checks.
+
+After isolated activation passes readiness, the engine durably commits the terminal
+outcome with `publication_pending=true`. Only then does it recreate the same image
+with the original loopback port, repeat readiness and clear maintenance. Publication
+interruption resumes that committed decision through explicit `recover`; it never
+rolls back the decision or restores a database. The legacy image can accept writes
+after this commit point when publication begins. Failed final readiness attempts to
+stop web and retains pending publication for owner recovery. Readiness of a newly
+published process cannot be established before that process starts.
 The engine never restores a backup or overwrites configuration. If compatibility,
 integrity or recovery is uncertain, web stays stopped/gated and the journal requires
 explicit owner recovery. Committed candidate writes survive image rollback.
@@ -79,12 +103,19 @@ Existing owner-managed registry authentication stays on the host under root.
    sudo install -o root -g root -m 0755 scripts/deploy-production.py /usr/local/libexec/lead-generator-deploy
    sudo install -o root -g root -m 0755 scripts/auto-deploy.py /usr/local/libexec/lead-generator-auto-deploy
    sudo install -o root -g root -m 0644 deploy/production/compose.deployment.yaml /srv/lead-generator/deployment/compose.deployment.yaml
+   sudo install -o root -g root -m 0644 deploy/production/compose.isolated.yaml /srv/lead-generator/deployment/compose.isolated.yaml
    sudo install -o root -g root -m 0644 deploy/systemd/lead-generator-auto-deploy.service deploy/systemd/lead-generator-auto-deploy.timer /etc/systemd/system/
    ```
 
    Installed scripts, configuration and ancestors must be regular root-controlled
    paths without group/other write permission or symlinks. Retain container UID/GID
    10001 read access to protected application configuration. Do not overwrite it.
+   Finish any pending transaction with its original installed toolset before
+   upgrading scripts/overlays; added configuration intentionally blocks recovery
+   against an older snapshot.
+   Compose must support `ports: !reset []`; preflight renders both configurations
+   and rejects an overlay that changes anything except removal of web ports.
+   Install both overlays before initialization. Do not alter Tailscale settings.
 3. Create root-only `deployment/release.env` with exactly these three literal lines,
    substituting the **actual current immutable digest** (not a tag). Do not reset
    an existing selector, transaction or polling history on later installations:
@@ -140,8 +171,13 @@ protected/off-host backups; LG4 performs no automatic pruning or uploads.
 `lead-generator-deploy status` reports sanitized phase/reason/readiness diagnostics.
 `recover` explicitly reconciles an interrupted transaction using its recorded
 previous image and current data. Preserve the gate, journal, transaction backups
-and current data; do not delete them to bypass recovery. Configuration hash changes
-block recovery. If it cannot safely return to the previous image, investigate
+and current data; do not delete them to bypass recovery. Recovery compares the
+complete current configuration path set and hashes: additions, removals and changes
+(including a newly introduced Compose override) block recovery. The mutable release
+selector is snapshotted separately and remains governed by the recorded image intent.
+A terminal outcome with `publication_pending=true` also requires `recover`; status
+reports maintenance until publication completes. Do not manually publish a
+nonterminal transaction or run Compose without the installed isolation overlay. If it cannot safely return to the previous image, investigate
 before separately authorized manual recovery; assess possible lost writes first.
 
 Engine exit codes: 0 success; 1 command failure; 2 rejected input/compatibility;
@@ -160,7 +196,9 @@ subprocess output, configuration, credentials, database bytes or remote API text
 Focused offline tests: `tests/test_auto_deploy.py`, `tests/test_deployment.py`,
 `tests/test_production.py`, plus existing configuration/web/foundation tests.
 The disposable Docker harness uses a random project, synthetic organizations,
-local images and no published ports/systemd/registry access:
+local images and disposable, randomly assigned **loopback-only** ports; no systemd
+or registry access. It rehearses a database over 140 MiB and interrupts immediately
+after unpublished legacy baseline activation, checking actual Docker port bindings:
 
 ```sh
 git archive 1bebc49c89f80df236061e29885822af8933659c | docker build --build-arg REVISION=1bebc49c89f80df236061e29885822af8933659c -t lead-generator:lg4-baseline -
@@ -179,7 +217,8 @@ tests; local smoke does not claim hosted CI/publication or production acceptance
 - **Threats reviewed:** untrusted receipts/identities, mutable tags, shell injection,
   unsafe host files/config overrides, concurrent deployments, interrupted writes
   and destructive recovery. Fixed destinations, strict digest/revision admission,
-  argument arrays, root-only installation, flock, maintenance and durable journals
+  argument arrays, root-only installation, flock, unpublished activation, complete
+  configuration-set checks, capacity checks, maintenance and durable journals
   bound these risks. Helpers have no network; only rehearsal receives read-only
   application configuration. The backup helper receives no credentials.
 - **Approval needed:** owner-controlled main merge, privileged installation,
@@ -187,5 +226,7 @@ tests; local smoke does not claim hosted CI/publication or production acceptance
 - **Residual risk:** trusted root/registry/repository ownership remains essential.
   Main merges approve application behavior and the schema-6 contract; metadata and
   labels do not prove arbitrary future code safe. Manual writers must respect the
-  lock. Host loss, live systemd/Tailscale and published receipt acceptance remain
+  lock. Port isolation protects the published backend; trusted host/Docker access
+  can still reach container networks or volumes directly. Free space is not reserved.
+  Host loss, live systemd/Tailscale and published receipt acceptance remain
   owner responsibilities. Tests do not guarantee security.

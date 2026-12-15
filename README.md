@@ -529,3 +529,8 @@ digests, a systemd poller, private backups, readiness checks and image rollback
 against current data. Installation and enabling require owner review and successful
 production count verification against the migration baseline; nothing deploys from
 the development checkout.
+
+Deployment and rollback activation use unpublished containers, including the legacy
+baseline; port publication follows a durable readiness-checked decision. Recovery
+checks the complete configuration input set. Backup/rehearsal use private disk
+scratch with capacity checks before web shutdown. Tailscale configuration is retained.

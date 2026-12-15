@@ -43,12 +43,14 @@ class Fake:
             db.execute('CREATE TABLE preservation(value TEXT)')
             db.execute("INSERT INTO preservation VALUES ('owner data')")
         self.candidate_writes = False
+        self.published = True
 
     def call(self, name):
         self.calls.append(name)
         if self.fail == name: raise d.Failure(name + '_failed')
 
     def preflight(self): self.call('preflight')
+    def capacity(self): self.call('capacity')
     def current(self): return self.live_image, d.BASELINE_REVISION
     def metadata(self, image, pull=False):
         return labels(d.BASELINE_REVISION if image == OLD else REV)
@@ -64,7 +66,7 @@ class Fake:
     def stop_web(self, *, allow_absent=False):
         self.call('stop_web')
         if not self.exists and not allow_absent: raise d.Failure('expected_one_web_container')
-        self.running = False
+        self.running = self.published = False
     def backup(self, destination):
         self.call('backup')
         assert not self.running
@@ -83,8 +85,9 @@ class Fake:
         self.call(('candidate_' if image == NEW else 'rollback_') + 'readiness')
         assert self.gate.exists()
     def remove(self, name): self.call('remove_' + name)
-    def activate(self):
-        self.call('activate')
+    def activate(self, *, publish=False):
+        self.call('publish' if publish else 'activate')
+        self.published = publish
         self.live_image = self.image
         self.running = self.exists = True
     def web(self): return 'web'
@@ -106,6 +109,7 @@ def test_success_private_durable_journal_and_backup(host):
     assert len(journal['backup_sha256']) == 64
     assert d.Engine(host).path.stat().st_mode & 0o077 == 0
     assert host.calls.index('stop_web') < host.calls.index('backup')
+    assert host.calls.index('remove_backup_helper') < host.calls.index('rehearse')
 
 
 @pytest.mark.parametrize('failure', ['candidate_start', 'candidate_readiness', 'activate'])
@@ -114,10 +118,10 @@ def test_rollback_keeps_current_database_and_committed_writes(host, failure):
     # Fail activation only once, so previous-image activation can succeed.
     if failure == 'activate':
         original = host.activate
-        def activate():
+        def activate(**kwargs):
             host.fail = None
             raise d.Failure('activate_failed')
-        def once():
+        def once(**kwargs):
             host.activate = original
             activate()
         host.activate = once
@@ -154,7 +158,7 @@ def test_failed_recovery_keeps_gate_and_requires_explicit_recovery(host):
 @pytest.mark.parametrize('missing_web', [False, True])
 def test_interrupted_transaction_requires_recovery_without_restoring_database(host, missing_web):
     before = host.database.read_bytes()
-    def interrupted(*args):
+    def interrupted(*args, **kwargs):
         if missing_web: host.exists = False
         raise SystemExit(99)
     if missing_web: host.activate = interrupted
@@ -316,6 +320,7 @@ def test_preflight_renders_actual_compose_and_rejects_unsafe_modes(tmp_path, mon
     backend.files[0].write_text((SCRIPT.parents[1] / 'compose.yaml').read_text())
     backend.files[1].write_text((SCRIPT.parents[1] / 'deploy/production/compose.deployment.yaml').read_text().replace(
         '/srv/lead-generator/deployment/gate', str(backend.gate.parent)))
+    backend.isolation.write_text((SCRIPT.parents[1] / 'deploy/production/compose.isolated.yaml').read_text())
     backend.select(OLD)
     monkeypatch.setattr(d, 'protected', lambda _: None)
     monkeypatch.setattr(backend, 'inspect', lambda *a: {'Driver': 'local', 'Options': None})
@@ -339,6 +344,13 @@ def test_preflight_renders_actual_compose_and_rejects_unsafe_modes(tmp_path, mon
                                                    'LEAD_GENERATOR_REVIEW_DIRECTORY: /app/data/review')]:
         backend.files[1].write_text(overlay.replace(before, after))
         with pytest.raises(d.Failure, match='unsafe_web_mode'): backend.preflight()
+    backend.files[1].write_text(overlay)
+    isolated = backend.isolation.read_text()
+    for contents in ('services: {web: {}}', isolated + '\n    environment: {UNREHEARSED: value}\n'):
+        backend.isolation.write_text(contents)
+        with pytest.raises(d.Failure, match='isolation_'): backend.preflight()
+    backend.isolation.write_text(isolated)
+    backend.preflight()
 
 
 def test_readiness_protocol_rejects_untrusted_output():
@@ -407,3 +419,142 @@ def test_maintenance_also_blocks_workspace_review(workspace, tmp_path, monkeypat
     response = app.test_client().post('/review/1', data={
         'csrf_token': app.config['DRAFT_CSRF_TOKEN'], 'action': 'prospect_defer', 'revision': '0'})
     assert response.status_code == 503
+
+
+def test_legacy_activation_interruption_stays_unpublished_until_recovered(host):
+    host.fail = 'candidate_readiness'
+    activate = host.activate
+    def interrupted(*, publish=False):
+        activate(publish=publish)
+        if host.image == OLD and not publish:
+            raise SystemExit(99)
+    host.activate = interrupted
+    with pytest.raises(SystemExit):
+        deploy(host)
+    assert host.running and host.live_image == OLD
+    assert not host.published and host.gate.exists()
+    assert d.Engine(host).load()['phase'] == 'rolling_back'
+    host.activate = activate
+    result, code = d.Engine(host).recover()
+    assert code == 3 and result['phase'] == 'rolled_back'
+    assert host.published and not host.gate.exists()
+
+
+@pytest.mark.parametrize('rollback', [False, True])
+def test_publication_starts_only_after_durable_terminal_decision(host, rollback):
+    if rollback: host.fail = 'candidate_readiness'
+    activate = host.activate
+    def checked(*, publish=False):
+        journal = d.Engine(host).load()
+        if publish:
+            assert journal['phase'] == ('rolled_back' if rollback else 'succeeded')
+            assert journal['publication_pending']
+        else:
+            assert journal['phase'] not in d.TERMINAL
+        activate(publish=publish)
+    host.activate = checked
+    assert deploy(host)[1] == (3 if rollback else 0)
+
+
+@pytest.mark.parametrize('after_publication', [False, True])
+def test_interrupted_publication_resumes_committed_image_without_rollback(host, after_publication):
+    activate = host.activate
+    def interrupted(*, publish=False):
+        if publish:
+            if after_publication: activate(publish=True)
+            raise SystemExit(99)
+        activate()
+    host.activate = interrupted
+    with pytest.raises(SystemExit): deploy(host)
+    journal = d.Engine(host).load()
+    assert journal['phase'] == 'succeeded' and journal['publication_pending']
+    assert host.published == after_publication
+    assert host.gate.exists()
+    host.activate = activate
+    assert d.Engine(host).recover()[1] == 0
+    assert host.live_image == NEW and host.published
+    assert 'rollback_start' not in host.calls
+
+
+def test_capacity_failure_does_not_quiesce_or_create_transaction(host):
+    host.fail = 'capacity'
+    with pytest.raises(d.Failure, match='capacity_failed'): deploy(host)
+    assert host.running and host.published and not host.gate.exists()
+    assert not d.Engine(host).path.exists()
+    assert 'stop_web' not in host.calls
+
+
+@pytest.mark.parametrize('free', [1, 6 * 150 * 1024 * 1024 + 64 * 1024 * 1024])
+def test_live_capacity_check_sizes_database_before_shutdown(tmp_path, monkeypatch, free):
+    from types import SimpleNamespace
+    backend = d.Docker(tmp_path)
+    calls = []
+    monkeypatch.setattr(backend, 'web', lambda: 'web')
+    def docker(*args):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, str(150 * 1024 * 1024), '')
+    monkeypatch.setattr(backend, 'docker', docker)
+    monkeypatch.setattr(d.shutil, 'disk_usage', lambda path: SimpleNamespace(free=free))
+    if free == 1:
+        with pytest.raises(d.Failure, match='insufficient_deployment_storage'): backend.capacity()
+    else:
+        backend.capacity()
+    assert calls[0][:2] == ('exec', 'web')
+    assert '?mode=ro' in calls[0][-1] and 'nonprofits.db-wal' in calls[0][-1]
+
+
+@pytest.mark.parametrize('change', ['override_add', 'config_add', 'config_remove', 'hash', 'override_remove'])
+@pytest.mark.parametrize('reload', [False, True])
+def test_configuration_compares_complete_current_input_set(tmp_path, monkeypatch, change, reload):
+    backend = d.Docker(tmp_path)
+    backend.state.mkdir()
+    (tmp_path / 'config').mkdir()
+    (tmp_path / 'config' / 'app.env').write_text('SETTING=old\n')
+    for file in [*backend.files, backend.isolation]: file.write_text('services: {}\n')
+    override = tmp_path / 'compose.override.yaml'
+    if change == 'override_remove': override.write_text('services: {}\n')
+    backend.select(OLD)
+    snapshots = tmp_path / 'snapshot'
+    snapshots.mkdir()
+    journal = {'configuration': backend.snapshot(snapshots)}
+    monkeypatch.setattr(d, 'protected', lambda _: None)
+    backend.configuration_matches(journal)
+    if change == 'override_add': override.write_text('services: {}\n')
+    elif change == 'override_remove': override.unlink()
+    elif change == 'config_add': (tmp_path / 'config' / 'new.env').write_text('NEW=value\n')
+    elif change == 'config_remove': (tmp_path / 'config' / 'app.env').unlink()
+    else: (tmp_path / 'config' / 'app.env').write_text('SETTING=changed\n')
+    if reload: backend = d.Docker(tmp_path)
+    with pytest.raises(d.Failure, match='deployment_configuration_changed'):
+        backend.configuration_matches(journal)
+
+
+def test_failed_final_readiness_retains_commit_and_requires_publication_recovery(host):
+    readiness = host.readiness
+    def fail_published(*args):
+        if host.published: raise d.Failure('published_readiness_failed')
+        return readiness(*args)
+    host.readiness = fail_published
+    result, code = deploy(host)
+    assert code == 4 and result['publication_pending']
+    assert not host.running and host.gate.exists()
+    assert d.Engine(host).load()['phase'] == 'succeeded'
+    assert 'rollback_start' not in host.calls
+    host.readiness = readiness
+    assert d.Engine(host).recover()[1] == 0
+    assert host.live_image == NEW and host.published
+
+
+def test_pending_publication_configuration_failure_never_regresses_terminal_commit(host):
+    activate = host.activate
+    def interrupted(*, publish=False):
+        if publish: raise SystemExit(99)
+        activate()
+    host.activate = interrupted
+    with pytest.raises(SystemExit): deploy(host)
+    host.configuration_matches = lambda *a: (_ for _ in ()).throw(d.Failure('configuration_changed'))
+    result, code = d.Engine(host).recover()
+    assert code == 4 and result['publication_pending']
+    assert d.Engine(host).load()['phase'] == 'succeeded'
+    assert not host.published and host.gate.exists()
+    assert 'rollback_start' not in host.calls

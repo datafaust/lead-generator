@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Disposable local adaptation of Procurement Guru's deployment harness.
 
-No registry pulls, published ports, systemd, credentials or production access.
+Only disposable loopback ports; no registry pulls, systemd, credentials or production access.
 Production admission/permissions are separately tested with deterministic fixtures.
 """
 import hashlib
@@ -9,6 +9,7 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import socket
 import tempfile
 import uuid
 
@@ -30,6 +31,14 @@ class Disposable(d.Docker):
         self.guard, self.trial, self.rehearsal = [self.project + '-' + n for n in ('backup', 'trial', 'rehearsal')]
         self.files = [root / 'compose.json']
         self.fail_candidate = self.fail_start = self.schema_change = False
+
+    def configuration_inputs(self):
+        return [*self.files, self.isolation, self.root / 'config' / 'app.env']
+
+    def prepare_scratch(self, work):
+        # Synthetic-only scratch: allow container UID 10001 without host sudo.
+        work.mkdir()
+        work.chmod(0o707)
 
     def run(self, args, **kwargs):
         result = subprocess.run(list(map(str, args)), cwd=self.root, capture_output=True,
@@ -101,6 +110,8 @@ USER 10001:10001
         backend = Disposable(root)
         backend.state.mkdir()
         backend.gate.parent.mkdir(mode=0o755)
+        backend.isolation.write_text(Path(__file__).resolve().parents[1].joinpath(
+            'deploy/production/compose.isolated.yaml').read_text())
         config = root / 'config'
         config.mkdir(mode=0o755)
         (config / 'app.env').write_text('')
@@ -112,6 +123,7 @@ USER 10001:10001
             'environment': {'LEAD_GENERATOR_DB': d.DATABASE, 'LEAD_GENERATOR_ENV_FILE': '/run/config/app.env',
                 'LEAD_GENERATOR_OLLAMA_ENABLED': 'false', 'LEAD_GENERATOR_REVIEW_DIRECTORY': '',
                 'LEAD_GENERATOR_MAINTENANCE_FILE': '/run/lg-deployment/maintenance'},
+            'ports': ['127.0.0.1::5055'],
             'volumes': ['state:/app/data', str(config)+':/run/config:ro',
                         str(backend.gate.parent)+':/run/lg-deployment:ro']}
         backend.files[0].write_text(json.dumps({'services': {'web': app}, 'volumes': {'state': {}}}))
@@ -121,16 +133,20 @@ USER 10001:10001
 with connect('/app/data/nonprofits.db') as db:
     for i in range(100):
         db.execute("INSERT INTO organizations(organization_id,name,date_ingested,contact_verification_status,lead_qualification_status) VALUES(?,?,'2026-12-15','none','unreviewed')", (str(i), 'Synthetic '+str(i)))
+    db.execute('CREATE TABLE rehearsal_padding(value BLOB)')
+    db.execute('INSERT INTO rehearsal_padding VALUES (zeroblob(?))', (140 * 1024 * 1024,))
     db.execute('CREATE TABLE preservation(value TEXT)')
     db.execute("INSERT INTO preservation VALUES ('owner data')")
 """
             backend.compose('run', '--rm', '--no-deps', '--entrypoint', 'python', 'web', '-c', seed)
-            backend.activate()
+            backend.activate(publish=True)
             backend.readiness(backend.web(), OLD, d.BASELINE_REVISION)
+            assert int(backend.docker('exec', backend.web(), 'python', '-c',
+                "import os; print(os.path.getsize('/app/data/nonprofits.db'))").stdout) > 128 * 1024 * 1024
             result, code = d.Engine(backend).deploy(NEW, REV)
             assert code == 0 and result['phase'] == 'succeeded', result
             check_data(backend, ['owner data'])
-            print('PASS: baseline bootstrap, CLI backup/migration rehearsal, readiness and deployment', flush=True)
+            print('PASS: >128 MiB baseline bootstrap, disk-backed CLI backup/rehearsal, readiness and deployment', flush=True)
             # Maintenance persists across application processes; reads stay available.
             backend.maintenance(True)
             code = """import urllib.request, urllib.error
@@ -142,7 +158,7 @@ else: raise AssertionError('Mutation accepted under maintenance')
             backend.docker('exec', backend.web(), 'python', '-c', code)
             backend.maintenance(False)
             backend.select(OLD)
-            backend.activate()
+            backend.activate(publish=True)
             backend.fail_candidate = True
             result, code = d.Engine(backend).deploy(NEW, REV)
             assert code == 3 and result['phase'] == 'rolled_back', result
@@ -163,7 +179,45 @@ else: raise AssertionError('Mutation accepted under maintenance')
             print('PASS: failed startup restores previous image using current database', flush=True)
             backend.fail_start = False
             original = backend.activate
-            def interrupted():
+            def legacy_interruption(*, publish=False):
+                original(publish=publish)
+                if backend.chosen == OLD and not publish:
+                    raise SystemExit(99)
+            published_port = int(backend.inspect(backend.web())['NetworkSettings']['Ports']['5055/tcp'][0]['HostPort'])
+            backend.fail_candidate = True
+            backend.activate = legacy_interruption
+            try:
+                d.Engine(backend).deploy(NEW, REV)
+            except SystemExit as exc:
+                assert exc.code == 99
+            else:
+                raise AssertionError('Expected legacy activation interruption')
+            item = backend.inspect(backend.web())
+            assert item['State']['Running']
+            assert not item['HostConfig'].get('PortBindings')
+            assert not any(item['NetworkSettings']['Ports'].values())
+            assert backend.gate.exists()
+            assert d.Engine(backend).load()['phase'] == 'rolling_back'
+            try:
+                connection = socket.create_connection(('127.0.0.1', published_port), timeout=2)
+            except OSError:
+                pass
+            else:
+                connection.close()
+                raise AssertionError('Legacy backend remained externally reachable')
+            backend.readiness(backend.web(), OLD, d.BASELINE_REVISION)
+            # The baseline ignores the application gate. Real isolation is Docker's
+            # lack of published bindings, not an HTTP 503 from the application.
+            backend.docker('exec', backend.web(), 'python', '-c',
+                "import urllib.request,urllib.error; "
+                "r=urllib.request.urlopen('http://127.0.0.1:5055/healthz',timeout=5); assert r.status==200")
+            backend.activate = original
+            backend.fail_candidate = False
+            assert d.Engine(backend).recover()[1] == 3
+            assert backend.inspect(backend.web())['HostConfig']['PortBindings']
+            print('PASS: interrupted legacy activation remains unpublished; explicit recovery republishes', flush=True)
+            original = backend.activate
+            def interrupted(**kwargs):
                 backend.docker('rm', '-f', backend.web())
                 raise SystemExit(99)
             backend.activate = interrupted
@@ -177,7 +231,7 @@ else: raise AssertionError('Mutation accepted under maintenance')
             assert backend.gate.exists()
             result, code = d.Engine(backend).recover()
             assert code == 3 and result['phase'] == 'rolled_back', result
-            check_data(backend, ['owner data', 'candidate write'])
+            check_data(backend, ['owner data', 'candidate write', 'candidate write'])
             assert not backend.gate.exists()
             print('PASS: explicit recovery after interrupted container replacement', flush=True)
         finally:

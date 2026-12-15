@@ -260,6 +260,8 @@ class Docker:
         if override.exists() or override.is_symlink():
             self.files.append(override)
         self.files.append(self.state / 'compose.deployment.yaml')
+        self.isolation = self.state / 'compose.isolated.yaml'
+        self.backup_work = self.state / 'backup-scratch'
 
     def run(self, args, *, timeout=90, check=True):
         # Labels describe the operation, never argv values or configuration.
@@ -299,11 +301,15 @@ class Docker:
             kwargs['timeout'] = min(kwargs.get('timeout', 90), remaining)
         return self.run(['/usr/bin/docker', *map(str, args)], **kwargs)
 
-    def compose(self, *args, **kwargs):
+    def compose(self, *args, isolated=None, **kwargs):
         command = ['compose', '--project-name', self.project, '--project-directory', self.root,
                    '--env-file', self.state / 'release.env']
         for file in self.files:
             command.extend(['-f', file])
+        if isolated is None:
+            isolated = self.gate.exists()
+        if isolated:
+            command.extend(['-f', self.isolation])
         return self.docker(*command, *args, **kwargs)
 
     def inspect(self, name, kind='container'):
@@ -334,7 +340,7 @@ class Docker:
         stage = 'paths'
         try:
             for path in [Path(__file__), self.state, self.state / 'gate',
-                         self.state / 'release.env', self.root / 'config', *self.files]:
+                         self.state / 'release.env', self.root / 'config', self.isolation, *self.files]:
                 protected(path)
             for path in (self.root / 'config').rglob('*'):
                 protected(path)
@@ -343,14 +349,15 @@ class Docker:
             if volume['Driver'] != 'local' or volume.get('Options'):
                 raise Failure('nonlocal_state_volume')
             stage = 'compose.render'
-            config = json.loads(self.compose('config', '--format', 'json').stdout)
+            config = json.loads(self.compose('config', '--format', 'json', isolated=False).stdout)
             stage = 'compose.identity'
             if config.get('name') != self.project or config['volumes']['state']['name'] != self.volume:
                 raise Failure('compose_project_or_volume_mismatch')
             for service in ('web',):
                 stage = 'compose.services.' + service
                 definition = config['services'][service]
-                if definition['image'] != self.selected() or definition['user'] != '10001:10001':
+                if (definition.get('network_mode') == 'host' or definition['image'] != self.selected()
+                        or definition['user'] != '10001:10001'):
                     raise Failure('compose_runtime_mismatch')
                 if definition['environment'].get('LEAD_GENERATOR_DB') != DATABASE:
                     raise Failure('compose_database_mismatch')
@@ -367,6 +374,14 @@ class Docker:
             if (len(ports) != 1 or ports[0].get('host_ip') != '127.0.0.1'
                     or str(ports[0].get('published')) != '5055' or ports[0]['target'] != 5055):
                 raise Failure('unsafe_web_listener')
+            stage = 'compose.isolation'
+            isolated = json.loads(self.compose('config', '--format', 'json', isolated=True).stdout)
+            if isolated['services']['web'].get('ports'):
+                raise Failure('isolation_ports_not_removed')
+            config['services']['web'].pop('ports', None)
+            isolated['services']['web'].pop('ports', None)
+            if isolated != config:
+                raise Failure('isolation_configuration_mismatch')
         except Failure as exc:
             exc.stage = 'preflight.' + stage
             exc.error_category = {'command_failed': 'command_failure',
@@ -432,11 +447,12 @@ class Docker:
     def start_backup_helper(self, image):
         # The web is stopped and the host lock excludes every installed writer.
         # This helper has no configuration, credentials, network or published ports.
+        self.prepare_scratch(self.backup_work)
         self.docker('run', '-d', '--name', self.guard, '--network', 'none', '--read-only',
                     '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--user', '10001:10001',
                     '--memory', '512m', '--cpus', '1', '--pids-limit', '128',
                     '--mount', f'type=volume,src={self.volume},dst=/app/data,readonly',
-                    '--tmpfs', '/tmp:size=256m,mode=1777', '--entrypoint', 'python', image,
+                    '--mount', f'type=bind,src={self.backup_work},dst=/tmp', '--entrypoint', 'python', image,
                     '-c', 'import time; time.sleep(1800)')
 
     def stop_web(self, *, allow_absent=False):
@@ -483,15 +499,42 @@ class Docker:
 
     def remove_backup_helper(self):
         self.remove(self.guard)
+        if self.backup_work.exists():
+            shutil.rmtree(self.backup_work)
+
+    def capacity(self):
+        # Read-only live sizing before stopping web. Include allocated DB pages,
+        # file size and WAL; no contents leave the host.
+        code = """import os,sqlite3
+with sqlite3.connect('file:/app/data/nonprofits.db?mode=ro',uri=True) as db:
+    size = db.execute('PRAGMA page_count').fetchone()[0] * db.execute('PRAGMA page_size').fetchone()[0]
+print(max(size, os.path.getsize('/app/data/nonprofits.db')) + (os.path.getsize('/app/data/nonprofits.db-wal') if os.path.exists('/app/data/nonprofits.db-wal') else 0))
+"""
+        size = int(self.docker('exec', self.web(), 'python', '-c', code).stdout)
+        if size <= 0:
+            raise Failure('invalid_database_size', 2)
+        self.require_capacity(size, copies=6)
+
+    def require_capacity(self, size, *, copies):
+        # Backup, two rehearsal copies, journal and SQLite work space, plus slack.
+        if shutil.disk_usage(self.state).free < copies * size + 64 * 1024 * 1024:
+            raise Failure('insufficient_deployment_storage', 2)
+
+    def prepare_scratch(self, work):
+        work.mkdir(mode=0o700)
+        os.chown(work, 10001, 10001)
 
     def rehearse(self, image, backup):
-        # No production volume. Only the backup and protected read-only config;
-        # candidate initialization/recovery operate entirely on /tmp.
+        # Disk-backed scratch avoids both tmpfs size and memory ceilings. Recheck
+        # after backup in case the database grew or host free space changed.
+        self.require_capacity(backup.stat().st_size, copies=5)
+        work = backup.parent / 'rehearsal'
+        self.prepare_scratch(work)
         self.docker('run', '-d', '--name', self.rehearsal, '--network', 'none', '--read-only',
                     '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--user', '10001:10001',
                     '--mount', f'type=bind,src={self.root}/config,dst=/run/config,readonly',
                     '--memory', '512m', '--cpus', '1', '--pids-limit', '128',
-                    '--tmpfs', '/tmp:size=256m,mode=1777', '--entrypoint', 'python',
+                    '--mount', f'type=bind,src={work},dst=/tmp', '--entrypoint', 'python',
                     '-e', 'LEAD_GENERATOR_ENV_FILE=/run/config/app.env',
                     '-e', 'LEAD_GENERATOR_REVIEW_DIRECTORY=',
                     '-e', 'LEAD_GENERATOR_OLLAMA_ENABLED=false',
@@ -524,6 +567,7 @@ with sqlite3.connect('/tmp/rehearsal.sqlite3') as d:
             raise Failure('candidate_initialization_or_schema_rejected', 2) from None
         finally:
             self.remove(self.rehearsal)
+            shutil.rmtree(work)
 
     def trial_start(self):
         # Compose run does not publish service ports. Essential routes are checked
@@ -586,12 +630,21 @@ with sqlite3.connect('/tmp/rehearsal.sqlite3') as d:
             raise Failure('readiness_failed', stage='readiness.probe', error_category='invalid_probe_output')
         return checks
 
-    def activate(self):
+    def activate(self, *, publish=False):
         self.compose('up', '-d', '--no-build', '--pull', 'never', '--no-deps',
-                     '--force-recreate', 'web', timeout=90)
+                     '--force-recreate', 'web', timeout=90, isolated=not publish)
+
+    def configuration_inputs(self):
+        # Rediscover optional inputs even within the same process.
+        files = [self.root / 'compose.yaml', self.state / 'compose.deployment.yaml', self.isolation]
+        override = self.root / 'compose.override.yaml'
+        if override.exists() or override.is_symlink():
+            files.append(override)
+        return [*files, *sorted(path for path in (self.root / 'config').rglob('*')
+                               if path.is_file() or path.is_symlink())]
 
     def snapshot(self, directory):
-        inputs = [*self.files, *sorted(path for path in (self.root / 'config').rglob('*') if path.is_file())]
+        inputs = self.configuration_inputs()
         for index, file in enumerate([*inputs, self.state / 'release.env']):
             shutil.copyfile(file, directory / f'config-{index}')
             os.chmod(directory / f'config-{index}', 0o600)
@@ -635,6 +688,8 @@ with closing(read_only('/app/data/nonprofits.db')) as db:
         return {'phase': 'baseline_verified', 'revision': revision}
 
     def configuration_matches(self, journal):
+        if {str(path) for path in self.configuration_inputs()} != set(journal['configuration']):
+            raise Failure('deployment_configuration_changed', 4)
         for file, digest in journal['configuration'].items():
             protected(Path(file))
             if hashlib.sha256(Path(file).read_bytes()).hexdigest() != digest:
@@ -659,7 +714,8 @@ class Engine:
         journal = self.load()
         return {'phase': journal['phase'] if journal else 'idle',
                 'transaction': journal.get('id') if journal else None,
-                'maintenance': self.b.gate.exists(),
+                'maintenance': self.b.gate.exists() or bool(journal and journal.get('publication_pending')),
+                'publication_pending': bool(journal and journal.get('publication_pending')),
                 'reason': journal.get('recovery_reason', journal.get('reason')) if journal else None,
                 'deployment_reason': journal.get('reason') if journal else None,
                 'recovery_reason': journal.get('recovery_reason') if journal else None,
@@ -670,22 +726,45 @@ class Engine:
                 'updated_at': journal.get('updated_at') if journal else None}
 
     def finish(self, journal, phase):
-        self.b.maintenance(False)
+        # Commit the readiness-checked outcome BEFORE exposing any image, including
+        # the legacy baseline. A killed engine leaves unpublished web or an already
+        # committed release. Never roll back this decision after publication starts.
+        journal['publication_pending'] = True
         self.save(journal, phase)
-        return {'phase': phase, 'transaction': journal['id'], 'reason': journal.get('reason'),
-                'deployment_reason': journal.get('reason'), 'recovery_reason': journal.get('recovery_reason'),
+        return self.publish(journal)
+
+    def publish(self, journal):
+        try:
+            self.b.activate(publish=True)
+            image, revision = ((journal['image'], journal['revision']) if journal['phase'] == 'succeeded'
+                               else (journal['old_image'], journal['old_revision']))
+            journal.setdefault('readiness', {})['published_web'] = self.b.readiness(self.b.web(), image, revision)
+            self.b.maintenance(False)
+            journal['publication_pending'] = False
+            self.save(journal, journal['phase'])
+        except (Failure, OSError, ValueError, KeyboardInterrupt):
+            try:
+                self.b.stop_web(allow_absent=True)
+            except (Failure, OSError):
+                pass
+            return {'phase': journal['phase'], 'publication_pending': True,
+                    'reason': 'publication_requires_recovery'}, 4
+        return {'phase': journal['phase'], 'transaction': journal['id'],
+                'reason': journal.get('reason'), 'deployment_reason': journal.get('reason'),
+                'recovery_reason': journal.get('recovery_reason'),
                 'deployment_diagnostics': journal.get('deployment_diagnostics'),
-                'readiness': journal.get('readiness', {})}
+                'readiness': journal.get('readiness', {})}, 0
 
     def deploy(self, image, revision):
         identity(image, revision)
         self.b.preflight()
         previous = self.load()
-        if (previous and previous['phase'] not in TERMINAL) or self.b.gate.exists():
+        if (previous and (previous['phase'] not in TERMINAL or previous.get('publication_pending'))) or self.b.gate.exists():
             raise Failure('interrupted_transaction_requires_recovery', 4)
         old_image, old_revision = self.b.current()
         compatible(old_image, old_revision, self.b.metadata(old_image))
         compatible(image, revision, self.b.metadata(image, pull=True), candidate=True)
+        self.b.capacity()
         transaction = uuid.uuid4().hex
         directory = self.b.state / 'transactions' / transaction
         directory.mkdir(mode=0o700, parents=True)
@@ -707,12 +786,12 @@ class Engine:
             self.save(journal, 'backing_up')
             backup = directory / 'database.sqlite3'
             journal['backup_sha256'] = self.b.backup(backup)
+            self.b.remove_backup_helper()
             self.save(journal, 'rehearsing')
             self.b.rehearse(image, backup)
             journal['touched'] = True
             self.save(journal, 'candidate_starting')
             self.b.select(image)
-            self.b.remove_backup_helper()
             self.b.trial_start()
             journal.setdefault('readiness', {})['candidate_trial'] = self.b.readiness(self.b.trial, image, revision)
             self.b.remove(self.b.trial)
@@ -720,7 +799,7 @@ class Engine:
             self.b.activate()
             journal['readiness']['candidate_web'] = self.b.readiness(self.b.web(), image, revision)
             self.save(journal, 'validated')
-            return self.finish(journal, 'succeeded'), 0
+            return self.finish(journal, 'succeeded')
         except (Failure, OSError, ValueError, KeyboardInterrupt) as exc:
             journal['reason'] = exc.reason if isinstance(exc, Failure) else 'deployment_interrupted'
             journal['deployment_diagnostics'] = exc.diagnostics() if isinstance(exc, Failure) else {}
@@ -732,8 +811,16 @@ class Engine:
 
     def recover(self, journal=None):
         journal = journal or self.load()
-        if not journal or journal['phase'] in TERMINAL:
+        if not journal or (journal['phase'] in TERMINAL and not journal.get('publication_pending')):
             raise Failure('no_interrupted_transaction', 2)
+        if journal['phase'] in TERMINAL:
+            try:
+                self.b.preflight()
+                self.b.configuration_matches(journal)
+                return self.publish(journal)
+            except (Failure, OSError, ValueError, KeyboardInterrupt):
+                return {'phase': journal['phase'], 'publication_pending': True,
+                        'reason': 'publication_requires_recovery'}, 4
         try:
             self.b.preflight()
             self.b.configuration_matches(journal)
@@ -747,7 +834,8 @@ class Engine:
             self.b.remove_backup_helper()
             if not journal['quiesced']:
                 # Pre-quiescence failures leave the existing web alone.
-                return self.finish(journal, 'aborted'), 3
+                result, code = self.finish(journal, 'aborted')
+                return result, code or 3
             self.b.stop_web(allow_absent=True)
             self.save(journal, 'rolling_back')
             self.b.select(journal['old_image'])
@@ -760,8 +848,8 @@ class Engine:
             self.b.activate()
             journal['readiness']['recovery_web'] = self.b.readiness(self.b.web(), journal['old_image'], journal['old_revision'])
             phase = 'rolled_back' if journal['touched'] else 'aborted'
-            result = self.finish(journal, phase)
-            return result, 3
+            result, code = self.finish(journal, phase)
+            return result, code or 3
         except (Failure, OSError, ValueError, KeyboardInterrupt) as exc:
             self.b.maintenance(True)
             try:

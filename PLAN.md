@@ -1,3 +1,63 @@
+## LG4 — independent review remediation (2026-12-15)
+
+Addressed the three findings against `1970326` on the existing
+`feature/lg4-auto-deploy` branch. Publication receipts, immutable image admission,
+schema-6/no-schema-change rehearsal, verified backups, current-data image rollback,
+manual writer exclusion, root installation and systemd polling remain in place.
+
+- Deployment/rollback activation now uses a protected Compose overlay removing all
+  published web ports, including for legacy baseline `1bebc49`. Isolation is part
+  of Docker container configuration and survives engine termination/restarts.
+  Only after isolated readiness does the engine durably commit the outcome and
+  begin final port publication. `publication_pending` requires explicit recovery
+  after interruption; recovery resumes the committed image rather than rolling
+  back that decision. Published-process readiness still runs. Tailscale and the
+  existing production project, volume and loopback port are unchanged.
+- Recovery rediscovers the entire bounded configuration input set (base Compose,
+  optional override, both installed overlays and all protected config files), then
+  compares path sets and hashes. Added/removed files and new overrides reject
+  recovery in both an existing engine and a fresh invocation.
+- Backup and rehearsal use private disk scratch instead of fixed-size tmpfs.
+  Before stopping web, read-only live sizing includes database pages/file size and
+  WAL; free space must cover six sizes plus 64 MiB. The backup helper's temporary
+  copy is removed before rehearsal, which rechecks five backup sizes plus 64 MiB.
+  Network-disabled helpers retain UID 10001, resource limits and isolated mounts.
+  Protected transaction backups remain durable and are never automatically restored.
+
+Validation: 287 targeted socket-blocked tests passed in 15.60 seconds. After the
+backup cleanup-order adjustment, all 103 deployment/poller tests passed in 5.70
+seconds; the explicit backup-before-rehearsal cleanup assertion also passed. New
+regressions cover legacy activation interruption, commit-before-publication,
+interrupted publication before/after exposure, failed final readiness, complete
+configuration additions/removals/hash changes, isolation-overlay rendering and
+capacity rejection before shutdown. Python syntax and whitespace checks pass.
+The final disposable Docker harness passed all six scenarios using the unchanged
+local baseline/candidate application images: >140 MiB database backup and isolated
+CLI/WSGI rehearsal, successful publication, real readiness-failure rollback with
+committed-write preservation, future-schema rejection, startup-failure rollback,
+and both interrupted legacy activation and missing-container recovery. In the
+legacy interruption case, actual Docker port bindings were absent and the previous
+loopback endpoint refused connection; explicit recovery republished successfully.
+All disposable test containers and volumes were removed.
+
+Installation requires the additional root-controlled `compose.isolated.yaml`.
+Preflight verifies Compose `!reset` rendering before downtime; finish old pending
+transactions using their original installed toolset before upgrading. README and
+installation/recovery instructions now explain the commit point and scratch sizing.
+No production access, operational installation, push, merge, production deployment, paid
+inference, contact acceptance or outbound communication occurred.
+
+Security review: only synthetic local test data and existing local test images
+were used. Disk scratch is private beneath root-controlled ancestors; networkless
+helpers have no new destinations or credentials. Published-port exclusion protects
+against application maintenance bypass by the legacy image. Trusted host/Docker
+users can still access container networks/volumes; manual writers must remain
+stopped. Capacity checks do not reserve disk and cannot guarantee against concurrent
+consumption, hardware failure or existing timeouts. Legacy writes may resume after
+the durable commit point even if final publication cleanup is interrupted; those
+writes remain current data and are never overwritten by rollback. Owner approval
+is still required for installation/operational acceptance; none was performed.
+
 ## LG4 — automatic production deployment (2026-12-15)
 
 Implemented on `feature/lg4-auto-deploy`, based on main `1bebc49` after the
