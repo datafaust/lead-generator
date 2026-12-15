@@ -1,3 +1,77 @@
+## Production Docker packaging and CI (2026-12-15)
+
+Implemented on `feature/production-docker-ci`, independently of M8 live acceptance.
+Reused Procurement Guru's digest-pinned Python/uv Docker stages, non-root UID 10001,
+read-only runtime, resource/log bounds, loopback Compose hosting and pinned GitHub
+Actions validation-to-publication workflow. Added optional locked Gunicorn 27.0.1
+(the reference application's version), one worker/four threads, explicit external
+allowlisted dotenv configuration, exact trusted hosts, same-authority CSRF origins
+including HTTPS port 8443, same-origin referrer policy, `/healthz` and read-only
+schema/table `/readyz`. WSGI defaults Ollama off; no paid key is required. Local
+viewer, internal package, CLI and `data/nonprofits.db` compatibility are preserved.
+No startup migration, hosted inference route, scheduling or deployment was added.
+
+CI tests on PRs/main; only validated main images are transferred to the separate
+package-write job and published to `ghcr.io/datafaust/lead-generator:sha-COMMIT`.
+Deploy by the reported immutable digest, not a mutable tag. Actual hosted Actions
+and GHCR publication have not run or been requested from this branch.
+
+Validation:
+
+- Final full socket-blocked regression run: **1,074 passed**, one existing pytest
+  parametrization warning, **62.45 seconds**. The 17 production tests cover config,
+  hosts, missing/corrupt/newer-schema readiness, disabled Ollama, exact HTTPS
+  authorities/CSRF and review-origin protection.
+- Fresh disposable checkout snapshot without private artifacts: **1,056 passed,
+  18 optional retained-artifact skips**, same warning, **54.08 seconds**. This
+  validates the CI environment rather than requiring private evidence in Git.
+- Actual Docker image build and Compose smoke passed: synthetic schema 2→6,
+  verified backup/restore, eight representative HTTP routes/static assets, exact
+  hosts, forged proxy headers, HTTPS origins on port 8443, missing/wrong CSRF,
+  disabled generation, no provider credentials, read-only non-root runtime,
+  readiness failure without replacement-file creation, and committed data across
+  forced container recreation. Disposable volumes/containers were removed.
+- Canonical database was opened read-only and copied using the existing verified
+  backup helper to a protected temporary rehearsal directory. All original columns
+  and record counts across **14 tables** matched their SHA-256 row fingerprints
+  after isolated migration to schema 6. Restoring the pre-migration backup retained
+  schema 2 and identical records; integrity and foreign-key checks passed.
+  The isolated migrated copy was also served through actual Compose/Gunicorn;
+  original record fingerprints, integrity, routes and persistent files were checked
+  before and after forced container recreation, plus the published loopback port.
+- All **1,703 pre-existing data files** matched baseline hashes. Canonical remains
+  schema 2, **84,549,632 bytes**, SHA-256
+  `4b4257b446c54b91a36003eb6dd2fc0599d274a1e141a085bc74096c39aa842d`.
+  No historical artifact or original database was modified.
+- `uv lock --check --offline`, installed dependency compatibility, shell syntax and
+  whitespace checks passed. Public package/version-only OSV batch lookup returned
+  no advisories for installed dependencies. No full OS/image scanner was available
+  (`docker scout` absent); this is not a comprehensive vulnerability assessment.
+
+The initial full run exposed 17 fixture setup errors after the repository rename:
+retained snapshot paths still named the former checkout. Only the existing test
+fixture now locates those inputs under the current `data/validation`, verifies
+original content hashes and rebases temporary fixture copies. Assertions, historical
+records, amounts and production accounting are unchanged. Historical M7 manifests
+still need deliberate relocation review before operational reuse.
+
+See [production runtime/configuration and maintenance instructions](docs/PRODUCTION.md).
+Initial private viewer hosting can precede the separately authorized live pilot.
+Owner approval and installation are still required; production schema migration,
+server/Tailscale acceptance, hosted CI/GHCR verification, consistent backups and
+compatible rollback remain operational steps. Stop all writers during maintenance;
+this change adds no global deployment/job lock. Keep paid jobs, unattended pipeline
+execution and canonical contact-acceptance integration disabled pending acceptance.
+No paid requests, qtb-server access, remote publication or deployment occurred.
+
+Security review: application code/lockfiles alone enter the image; private databases,
+config/evidence and billing remain on local persistent mounts. Reused exact host/
+origin checks, bounded literal configuration, CSRF, escaped templates, explicit
+migrations and isolated evaluation. One trusted operator/Tailscale access boundary
+remains required. Inference stays off by default; human contact/message approvals
+remain mandatory. Actual TLS termination/browser behavior and production operations
+need owner acceptance; tests and advisory lookup do not guarantee security.
+
 ## M8 — Integrated prospect preparation (2026-12-06)
 
 Implemented `prepare-prospects prepare|preview|run|status` and plain serial Python

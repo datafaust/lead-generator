@@ -1,6 +1,8 @@
 """Local-only lead browser and human-reviewed outreach drafts."""
 import hmac
 import json
+import os
+from importlib.metadata import version as package_version
 import secrets
 import sqlite3
 from datetime import date, datetime
@@ -12,12 +14,12 @@ from flask import Flask, abort, current_app, g, redirect, render_template, reque
 
 from .research import history as research_history
 from .research_schema import SECTIONS as RESEARCH_SECTIONS, safe_url as safe_research_url
-from .config import load_project_env
+from .config import load_project_env, allowed_hosts, ollama_enabled
 from .economics import context, load_reference
 from .qualification import enriched_geography, OUTCOMES, PRIORITIES, load_config, rank_campaign, select_batch, set_override, suppress, validate_config
 from .campaigns import enroll
 from .categories import UNCATEGORIZED, category_counts_by_type, category_filter, normalize_category
-from .migrations import read_only as _connect_read_only
+from .migrations import read_only as _connect_read_only, version, MIGRATIONS
 from .normalize import BOROUGHS
 from .outreach import DraftError, LENGTHS, OBJECTIVES, TONES, generate_draft, list_installed_models, preferred_model
 from .storage import connect, edit_outreach_draft, record_email_contact, save_outreach_draft
@@ -94,9 +96,44 @@ def create_app(db_path="data/nonprofits.db", *, review_directory=None):
     app = Flask(__name__)
     app.config["LEAD_DB_PATH"] = path
     app.jinja_env.filters["website_href"] = _website_href
-    app.config["TRUSTED_HOSTS"] = ["127.0.0.1", "localhost"]
+    app.config["TRUSTED_HOSTS"] = allowed_hosts()
+    app.config["OLLAMA_ENABLED"] = ollama_enabled()
     app.config["MAX_CONTENT_LENGTH"] = 12_000
     app.config["DRAFT_CSRF_TOKEN"] = secrets.token_urlsafe(32)
+
+    @app.get('/healthz')
+    def health():
+        return dict(status='ok', version=package_version('nonprofit-ai-leadgen'),
+                    revision=os.environ.get('LEAD_GENERATOR_REVISION', 'unknown'))
+
+    @app.get('/readyz')
+    def readiness():
+        try:
+            with closing(_connect_read_only(path)) as db:
+                if version(db) != len(MIGRATIONS):
+                    raise ValueError('incompatible_schema')
+                db.execute('SELECT organization_id FROM organizations LIMIT 1').fetchone()
+                db.execute('SELECT run_id, diagnostics_json FROM research_runs LIMIT 1').fetchone()
+            return dict(status='ready', schema=len(MIGRATIONS))
+        except (OSError, sqlite3.Error, ValueError):
+            return dict(status='unavailable'), 503
+
+    @app.before_request
+    def validate_origin():
+        if request.endpoint is None:
+            return
+        if request.method not in ('GET', 'HEAD', 'OPTIONS'):
+            # TLS terminates at Tailscale Serve. Match the complete validated Host,
+            # including a nonstandard port; never trust forwarded host headers.
+            origins = {request.host_url.rstrip('/')}
+            if request.scheme == 'http':
+                origins.add(f'https://{request.host}')
+            origin = request.headers.get('Origin')
+            if origin is not None and origin not in origins:
+                abort(403)
+            token = request.form.get('csrf_token', '')
+            if not token.isascii() or not hmac.compare_digest(token, app.config['DRAFT_CSRF_TOKEN']):
+                abort(403)
 
     @app.before_request
     def validate_navigation():
@@ -115,7 +152,8 @@ def create_app(db_path="data/nonprofits.db", *, review_directory=None):
         response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["X-Frame-Options"] = "DENY"
-        response.headers["Referrer-Policy"] = "no-referrer"
+        # Preserve same-origin form Origin headers behind HTTPS termination.
+        response.headers["Referrer-Policy"] = "same-origin"
         response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -203,7 +241,6 @@ def create_app(db_path="data/nonprofits.db", *, review_directory=None):
 
     @app.post('/leads/<lead_id>/qualification')
     def qualification_override(lead_id):
-        require_csrf()
         try:
             with connect(path) as db:
                 if request.form.get('action')=='suppression':
@@ -330,6 +367,9 @@ def create_app(db_path="data/nonprofits.db", *, review_directory=None):
             if selected and draft is None:
                 abort(404)
         model_error = None
+        if not app.config["OLLAMA_ENABLED"]:
+            models = []
+            model_error = "Local draft generation is disabled. Saved drafts remain available for review."
         if models is None:
             try:
                 models = list_installed_models()
@@ -348,16 +388,8 @@ def create_app(db_path="data/nonprofits.db", *, review_directory=None):
     def detail(lead_id):
         return detail_page(lead_id)
 
-    def require_csrf():
-        token = request.form.get("csrf_token", "")
-        if not hmac.compare_digest(token, app.config["DRAFT_CSRF_TOKEN"]):
-            abort(403)
-        if request.content_length is not None and request.content_length > 12_000:
-            abort(413)
-
     @app.post('/leads/<lead_id>/enroll')
     def enroll_lead(lead_id):
-        require_csrf()
         _list_state()
         try:
             with closing(connect(path)) as db, db:
@@ -376,7 +408,8 @@ def create_app(db_path="data/nonprofits.db", *, review_directory=None):
 
     @app.post("/leads/<lead_id>/drafts")
     def create_draft(lead_id):
-        require_csrf()
+        if not app.config["OLLAMA_ENABLED"]:
+            abort(403)
         form = {key: request.form.get(key, "") for key in ("objective", "tone", "length", "instructions", "model")}
         if len(lead_id) > 64:
             abort(404)
@@ -397,7 +430,6 @@ def create_app(db_path="data/nonprofits.db", *, review_directory=None):
 
     @app.post("/leads/<lead_id>/contacts")
     def record_contact(lead_id):
-        require_csrf()
         if len(lead_id) > 64:
             abort(404)
         with closing(_connect_read_only(path)) as db:
@@ -416,7 +448,6 @@ def create_app(db_path="data/nonprofits.db", *, review_directory=None):
 
     @app.post("/leads/<lead_id>/drafts/<int:draft_id>/edit")
     def save_draft_edit(lead_id, draft_id):
-        require_csrf()
         subject = request.form.get("subject", "")
         body = request.form.get("body", "")
         if len(lead_id) > 64 or not subject.strip() or not body.strip() or len(subject) > 200 or len(body) > 4000:

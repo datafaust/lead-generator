@@ -1,0 +1,43 @@
+x-app: &app
+  image: ${LEAD_GENERATOR_IMAGE:-lead-generator:local}
+  build:
+    context: .
+    args:
+      REVISION: ${LEAD_GENERATOR_REVISION:-unknown}
+  user: "10001:10001"
+  environment:
+    LEAD_GENERATOR_ENV_FILE: /run/config/app.env
+    LEAD_GENERATOR_DB: /app/data/nonprofits.db
+  volumes:
+    - state:/app/data
+    - type: bind
+      source: ${LEAD_GENERATOR_CONFIG_DIR:?Set an absolute protected configuration directory}
+      target: /run/config
+      read_only: true
+      bind:
+        create_host_path: false
+  read_only: true
+  tmpfs:
+    - /tmp:size=64m,mode=1777
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  init: true
+  stop_grace_period: 40s
+  mem_limit: 512m
+  cpus: 1.0
+  pids_limit: 128
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+services:
+  web:
+    <<: *app
+    ports:
+      - "127.0.0.1:${LEAD_GENERATOR_PORT:-5055}:5055"
+    restart: unless-stopped
+
+volumes:
+  state:

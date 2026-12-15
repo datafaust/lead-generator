@@ -513,3 +513,12 @@ only the copy; `preview` makes no provider calls. A live `run` requires a separa
 authorized scope/budget and explicit settings JSON. No live execution is authorized
 by the implementation milestone. See [M8 workflow and pilot proposal](docs/M8_PIPELINE.md)
 for commands, accounting/interruption limits, synthetic evaluation and security review.
+
+### Production Docker packaging
+
+See [production configuration, migration, backup and CI](docs/PRODUCTION.md).
+Compose provides persistent data and loopback port 5055, single-worker Gunicorn,
+private external configuration and health/readiness checks. Web hosting needs no
+Ollama or paid inference credentials. CI tests and smoke-tests the image before
+main-only GHCR publication. Operational migration/deployment and live M8 acceptance
+remain separate; no scheduling or server installation is included.

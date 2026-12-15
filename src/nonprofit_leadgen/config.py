@@ -1,5 +1,6 @@
 """Optional checkout-local settings. Never discover or execute environment files."""
 import os
+import re
 from io import StringIO
 from pathlib import Path
 
@@ -9,22 +10,51 @@ from dotenv import dotenv_values
 _PACKAGE_DIR = Path(__file__).resolve().parent
 PROJECT_ENV = _PACKAGE_DIR.parents[1] / '.env' if _PACKAGE_DIR.parent.name == 'src' else None
 ENV_KEYS = ('OPENROUTER_API_KEY', 'OPENROUTER_MODEL', 'OPENROUTER_PROVIDER',
-            'OPENROUTER_SEARCH_ENGINE', 'OPENROUTER_FETCH_ENGINE', 'OLLAMA_MODEL')
+            'OPENROUTER_SEARCH_ENGINE', 'OPENROUTER_FETCH_ENGINE', 'OLLAMA_MODEL',
+            'LEAD_GENERATOR_DB', 'LEAD_GENERATOR_ALLOWED_HOSTS',
+            'LEAD_GENERATOR_OLLAMA_ENABLED', 'LEAD_GENERATOR_REVIEW_DIRECTORY')
 MAX_ENV_BYTES = 65536
 
 
 def load_project_env():
     """Load supported literal values; existing environment values always take priority."""
     try:
-        if PROJECT_ENV is None or not PROJECT_ENV.is_file():
+        explicit = os.environ.get('LEAD_GENERATOR_ENV_FILE')
+        path = Path(explicit).expanduser() if explicit else PROJECT_ENV
+        if path is None or not path.is_file():
+            if explicit:
+                raise ValueError('Configured environment file is missing')
             return
-        with PROJECT_ENV.open('rb') as stream:
+        with path.open('rb') as stream:
             raw = stream.read(MAX_ENV_BYTES + 1)
         if len(raw) > MAX_ENV_BYTES:
             raise ValueError()
         values = dotenv_values(stream=StringIO(raw.decode('utf-8-sig')), interpolate=False)
     except (OSError, UnicodeError, ValueError):
-        raise ValueError('Cannot load project .env; check permissions, UTF-8 encoding and 64 KiB size limit') from None
+        raise ValueError('Cannot load environment file; check permissions, UTF-8 encoding and 64 KiB size limit') from None
     for key in ENV_KEYS:
         if values.get(key) is not None:
             os.environ.setdefault(key, values[key])
+
+
+def allowed_hosts():
+    """Exact DNS names only; leading dots would enable Flask subdomain wildcards."""
+    hosts = ['localhost', '127.0.0.1', '[::1]']
+    for entry in os.environ.get('LEAD_GENERATOR_ALLOWED_HOSTS', '').split(','):
+        host = entry.strip().lower()
+        if not host:
+            continue
+        if len(host) > 253 or not all(
+                re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', label)
+                for label in host.split('.')):
+            raise ValueError('LEAD_GENERATOR_ALLOWED_HOSTS requires exact hostnames without schemes, ports or wildcards')
+        if host not in hosts:
+            hosts.append(host)
+    return hosts
+
+
+def ollama_enabled():
+    value = os.environ.get('LEAD_GENERATOR_OLLAMA_ENABLED', 'true').lower()
+    if value not in ('true', 'false'):
+        raise ValueError('LEAD_GENERATOR_OLLAMA_ENABLED must be true or false')
+    return value == 'true'

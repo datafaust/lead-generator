@@ -137,7 +137,15 @@ def retained_history(tmp_path):
     snapshot = load_json(evaluation / 'accounting-scope-snapshot.json')
     evaluation_copy = frozen / '1-evaluation'
     evaluation_copy.mkdir()
-    directories = {old: str(evaluation_copy / 'billing' if Path(old).parent == evaluation.resolve() else frozen / f'0-journal-{i}')
+    def relocated(value):
+        # The checkout was renamed. Resolve retained inputs locally without
+        # rewriting historical path bindings or trusting a different file's hash.
+        parts = Path(value).parts
+        marker = next(i for i in range(len(parts) - 1) if parts[i:i+2] == ('data', 'validation'))
+        relative = Path(*parts[marker+2:])
+        assert '..' not in relative.parts
+        return ROOT / relative
+    directories = {old: str(evaluation_copy / 'billing' if relocated(old).parent == evaluation.resolve() else frozen / f'0-journal-{i}')
                    for i, old in enumerate(snapshot['scope']['directories'])}
     def rebase(value):
         if isinstance(value, str):
@@ -150,7 +158,7 @@ def retained_history(tmp_path):
             return {rebase(k): rebase(v) for k, v in value.items()}
         return value
     for original, fingerprint in snapshot['journal_snapshots'].items():
-        source = Path(original)
+        source = relocated(original)
         assert digest(load_json(source)) == fingerprint
         destination = Path(rebase(original))
         destination.parent.mkdir(exist_ok=True)
@@ -174,7 +182,7 @@ def retained_history(tmp_path):
     connection = sqlite3.connect(temporary_database.resolve().as_uri() + '?mode=ro', uri=True)
     connection.row_factory = sqlite3.Row
     connection.execute('PRAGMA query_only=ON')
-    prior = Path(directories[str(prior.resolve())])
+    prior = Path(next(new for old, new in directories.items() if relocated(old) == prior.resolve()))
     evaluation = evaluation_copy
 
     try:

@@ -1,0 +1,16 @@
+# Allowlist: never send credentials, local databases or private artifacts to Docker.
+**
+!Dockerfile
+!pyproject.toml
+!uv.lock
+!.python-version
+!src/
+!src/nonprofit_leadgen/
+!src/nonprofit_leadgen/*.py
+!src/nonprofit_leadgen/ranking_config.json
+!src/nonprofit_leadgen/campaign_profiles.json
+!src/nonprofit_leadgen/templates/
+!src/nonprofit_leadgen/templates/*.html
+!src/nonprofit_leadgen/static/
+!src/nonprofit_leadgen/static/*.css
+!src/nonprofit_leadgen/static/*.js
