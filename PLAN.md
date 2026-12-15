@@ -1,3 +1,38 @@
+## Production startup review fix (2026-12-15)
+
+Addressed the independent review of `a8c64c6`: the production WSGI factory now
+preflights the selected database using the existing read-only SQLite connection,
+before calling any application helper that could initialize state. It requires
+schema 6, all 21 application tables (views do not substitute for tables), and a
+successful SQLite `quick_check`. Missing, zero-byte, unrelated, corrupt,
+unsupported-schema and incomplete databases fail startup. CLI initialization,
+explicit migrations and interactive development retain their existing behavior;
+no shared storage changes or dependencies were introduced.
+
+Validation: **184 focused tests passed in 11.52 seconds**, with sockets blocked
+and synthetic temporary state only (`test_production`, `test_config`, `test_web`,
+`test_prospect_review`, `test_foundation`). Rejections are tested before application
+helpers for both normal and review-workspace WSGI selection, including each missing
+table, forged schema-6 unrelated databases and corrupt pages with readable schema
+metadata. File bytes, modification times and directory contents remain unchanged;
+valid schema-6 startup succeeds without changing the database.
+
+Rebuilt `lead-generator:startup-preflight` and passed the extended Docker/Compose
+smoke test. Actual Gunicorn exits with worker boot failure for seven synthetic
+invalid-state cases, preserving file bytes, modification times and directory
+contents. Existing schema-2 backup/migration/restore, HTTP routes, HTTPS/8443 CSRF,
+runtime hardening and persistence checks also pass. Disposable containers, network,
+volume and configuration were removed. Shell syntax and whitespace checks pass.
+The full regression suite and canonical migration rehearsal were not repeated.
+
+Security review: database inspection stays local and uses read-only/query-only
+SQLite with trusted schema disabled. No new transmission, provider, credential,
+dependency or network surface was added; paid API spending was zero. No production
+access, migration, deployment or publication occurred. Keep writers stopped during
+restoration/startup: preflight is not a lock against concurrent file replacement or
+a complete evidence/accounting audit. Hosted CI/GHCR and server/Tailscale acceptance
+remain separate outstanding checks; operational deployment still requires approval.
+
 ## Production Docker packaging and CI (2026-12-15)
 
 Implemented on `feature/production-docker-ci`, independently of M8 live acceptance.

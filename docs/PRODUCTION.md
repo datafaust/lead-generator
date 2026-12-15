@@ -71,7 +71,14 @@ initial web configuration, not a validated configuration for future research job
 ## Database preparation, backup and rollback
 
 Startup never migrates an existing database and fails on missing/incompatible
-state. Explicitly seed the volume with a **verified isolated backup**, owned by
+state. Before invoking application helpers, WSGI opens the selected database
+read-only and checks the supported schema, all 21 required application tables
+and SQLite `quick_check`. Missing, zero-byte, unrelated, corrupt, unsupported-schema
+and incomplete databases are rejected without initialization or migration. This
+production preflight leaves CLI initialization, explicit migration and interactive
+development behavior unchanged. It is not a complete evidence/accounting audit;
+keep writers stopped during restoration and startup to avoid concurrent replacement.
+Explicitly seed the volume with a **verified isolated backup**, owned by
 UID/GID 10001, before starting web. An empty volume intentionally fails startup.
 For a separately approved operational migration, stop web and all writers first,
 then use the existing CLI in one-off containers:
@@ -122,7 +129,8 @@ only temporary copies are rebased. Original artifacts and production accounting
 are unchanged.
 
 Docker smoke creates a unique Compose project and synthetic schema-2 state. It
-checks backup/migration/restoration, actual Gunicorn routes/static files, exact host
+checks real Gunicorn startup rejection and unchanged files for invalid databases,
+backup/migration/restoration, actual Gunicorn routes/static files, exact host
 and HTTPS-origin restrictions (including port 8443), CSRF rejection, disabled Ollama,
 non-root/read-only runtime and committed data across container recreation. It
 removes only its own containers, volume and synthetic configuration.

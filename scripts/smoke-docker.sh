@@ -21,6 +21,48 @@ LEAD_GENERATOR_ALLOWED_HOSTS=serve.example.test
 ENV
 chmod 644 "$LEAD_GENERATOR_CONFIG_DIR/app.env"
 docker compose config --quiet
+# Real Gunicorn must fail before initializing invalid production state.
+docker compose run --rm --no-deps -T --entrypoint python web - <<'PY'
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import tempfile
+from nonprofit_leadgen.storage import connect
+
+with tempfile.TemporaryDirectory(dir='/app/data', prefix='startup-rejections-') as directory:
+    root = Path(directory)
+    for failure in ('missing', 'empty', 'unrelated', 'corrupt', 'older', 'newer', 'missing_table'):
+        path = root / (failure + '.db')
+        if failure == 'empty':
+            path.touch()
+        elif failure == 'corrupt':
+            path.write_bytes(b'not a SQLite database')
+        elif failure == 'unrelated':
+            with sqlite3.connect(path) as db:
+                db.execute('CREATE TABLE unrelated(value TEXT)')
+                db.execute('PRAGMA user_version=6')
+        elif failure != 'missing':
+            connect(path).close()
+            with sqlite3.connect(path) as db:
+                if failure == 'missing_table':
+                    db.execute('DROP TABLE research_runs')
+                else:
+                    db.execute('PRAGMA user_version=' + ('2' if failure == 'older' else '7'))
+        def snapshot():
+            return {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in root.iterdir()}
+        before = snapshot()
+        env = {**os.environ, 'LEAD_GENERATOR_DB': str(path)}
+        env.pop('LEAD_GENERATOR_REVIEW_DIRECTORY', None)
+        result = subprocess.run([
+            'gunicorn', '--bind', '127.0.0.1:5055', '--workers', '1',
+            'nonprofit_leadgen.wsgi:application()',
+        ], env=env, capture_output=True, timeout=15)
+        assert result.returncode == 3, (failure, result.returncode)
+        assert b'Production database' in result.stderr, failure
+        assert snapshot() == before, failure
+print('Gunicorn rejected invalid databases without changing files')
+PY
 # Build a synthetic schema-2 database, then use the existing backup/migration CLI.
 docker compose run --rm --no-deps -T --entrypoint python web - <<'PY'
 from nonprofit_leadgen import migrations
