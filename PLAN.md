@@ -1,3 +1,99 @@
+## M8 — Integrated prospect preparation (2026-12-06)
+
+Implemented `prepare-prospects prepare|preview|run|status` and plain serial Python
+orchestration of M3 research/verification, M4 contacts, M5 opportunities, M6 drafts
+and the existing M7 review queue. Dynamic campaign ranking/selection replaces frozen
+organization adapters for new runs. Private database backup/migration only; original
+operational and evaluation data remain read-only. Preserve existing uncommitted M7
+work and all historical artifacts.
+
+Workspace-only stage intents/results/statuses bind identity, configuration and
+upstream results. Completed applicable stages are reused. Local contact/review
+interruptions resume transactionally; ambiguous external stages block redispatch.
+Existing research history, per-prospect completion journals and one all-history
+scope/ceiling supply accounting; no parallel ledger, framework, dependencies,
+providers, Gmail, sending, scheduler or deployment. Recheck source/copy eligibility,
+source restrictions, suppression, prior contact and identity holds before dispatch.
+
+Exact supported source claims feed existing inference prompts/validators. Contacts
+require explicit first-party general/business inquiry publication, without inferred
+person/mailbox joining. Insufficient evidence, unsuitable contact, zero opportunities
+and no outreach remain valid outcomes. Machine support is not an independent audit;
+hypotheses and drafts require human review. Rejected outcomes stay rejected.
+
+Proposed live pilot: 25 previously unresearched eligible prospects (20–30 range),
+existing A/A+ priorities/diversification, public websites, no previous attempts or
+holds. Historical estimate $2–$4 and 1–3 hours for 25; proposed new cumulative ceiling
+$12.50, $0.25 research reservation and $0.25 completion journal per prospect, no
+retries/fallback. Begin with five of the declared cohort, inspect, then resume only
+within authorization. **Not executed; no pilot spending authorization granted.**
+No candidate IDs were hardcoded or live inventory promoted.
+
+Final socket-blocked suite: **1,057 passed**, one existing pytest parametrization
+warning, **62.46 s**. The **23 new pipeline cases** cover real validators/journals,
+success, abstention, record rejection, malformed completion, duplicate prevention,
+between-stage/in-flight/local interruptions, atomic publication/recovery, small
+batch resumption, live-source suppression, locks, injection, stale evidence,
+pending/duplicate charges, budget stops and read-only schema-2 compatibility.
+Focused stage/review/transport regression run: **135 passed** (13.17 s), followed by
+the schema-2 case and final complete suite. Private four-scenario demonstration:
+`data/validation/m8-synthetic-pipeline-validated/demonstration.json`; all queue/details
+render, integrity/FK checks pass, replay dispatches zero calls and the repeated-failure
+threshold persists. Simulation amounts are not real charges.
+
+All **1,265** data files captured before evaluation remain hash-identical. Canonical
+and retained databases/evidence/accounting were not modified. Local edits/tests only;
+actual spending **$0.00**. Offline lock, installed dependency compatibility, CLI help,
+ignored-artifact and whitespace checks pass; no new dependencies or vulnerability
+advisory scan. No real contact/message approved, public listener, paid call or
+operational deployment. README and detailed milestone report updated; `.env.example`
+needs no new settings and its pre-existing changes were preserved.
+See [M8 implementation, commands, proposed pilot, limits and security review](docs/M8_PIPELINE.md).
+
+## M6 concluded; M7 human review workflow (2026-12-06)
+
+M6 is closed with two structurally valid drafts needing editorial review (Pace/Naz),
+J&W's unchanged rejected draft and veterinary's abstention. No more tuning, research
+or spending. Begin M7 with the existing Flask/Jinja viewer: `/review` queue and one
+prospect page combining retained findings/quotes/citations, qualifications, contact
+candidates, opportunity hypotheses/corrections and editable valid email drafts.
+
+Implemented explicit evaluation contact approval, saved-draft approval, editing,
+rejection, deferral/resumption and copying for manual use. Preserve original model
+payloads/generated text separately from revisions; record decisions and saved approval
+text, reject stale edits and invalidate draft approval after edits/contact changes.
+Only explicit `draft_only` results become editable; historical `rejected_draft`
+remains rejected and cannot be promoted. Missing/abstained results remain distinct.
+
+Reuses SQLite backup, existing outreach-draft persistence, M4 identity/contact replay,
+M5 reviewed-evidence reconstruction, current eligibility gates and cumulative accounting.
+Small review tables exist only in the isolated copy; no production migration, parallel
+pipeline, accounting mechanism or framework. Evaluation mode disables all old viewer
+write endpoints. Approvals recheck source bindings, suppression, eligibility,
+prior-contact, identity restrictions and complete financial history; systemic holds
+block approval while ordinary individual rejections do not block other prospects.
+
+Private workspace: `data/validation/m7-human-review/`. Run
+`.venv/bin/python leads_web.py --review-directory data/validation/m7-human-review --port 5057`
+and open `http://127.0.0.1:5057/review`. No listener was started in validation.
+All four real prospects render offline; Pace/Naz editable, J&W rejected, veterinary
+deferred. Zero contacts/messages approved; no operator decisions fabricated.
+
+The seven stale regressions now use temporary frozen Runs 1–13 and snapshot-declared
+journals, without later review sidecars. Only fixture path bindings/fingerprints are
+rebased; assertions, original evidence, amounts and history are unchanged. Current
+real-state approval checks are separately exercised. Final socket-blocked suite:
+**1,034 passed**, one existing warning (48.57 s); 19 new workflow tests. Lock,
+dependency compatibility and whitespace checks pass. Validation details and remaining
+installation decisions are in [the M7 report](docs/M7_PROSPECT_REVIEW.md).
+
+No paid inference/acquisition (**$0.00**), new research, Gmail, automatic sending,
+operational database writes or deployment. All-history cost remains $0.84379665.
+Operational acceptance/persistence, daily pipeline wiring/scheduling and broader stage
+import remain future work. Operator editing and individual contact/message approval,
+appropriate channel discovery for J&W/Naz and installation authorization are still
+required; unused historical allowance authorizes no new experiment.
+
 ## M6 — Refinement and remaining evaluations (2026-12-06)
 
 Refined the existing isolated draft generator; no architecture expansion. Approved
@@ -786,8 +882,8 @@ Retain Python, SQLite at data/nonprofits.db, Flask/Jinja, the existing CLI and O
 | M4.1 | Conditional LangGraph evaluation, only if justified |
 | M5 | Business fit assessment and top-three technical opportunity recommendations |
 | M6 | Personalized outreach generation and independent QA |
-| M7 | Gmail integration and human review |
-| M8 | Nightly execution, scheduling, budgets and recovery |
+| M7 | Human review workflow (isolated implementation; Gmail deferred) |
+| M8 | Repeatable end-to-end prospect preparation — isolated implementation; live pilot proposed, scheduling deferred |
 | M9 | Google Sheets synchronization |
 | M10 | Automated campaign-driven lead discovery |
 | M11 | Reply tracking, follow-ups and conversion analytics |

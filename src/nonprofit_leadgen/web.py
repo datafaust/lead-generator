@@ -84,7 +84,7 @@ def _list_state():
     return g.lead_list_state
 
 
-def create_app(db_path="data/nonprofits.db"):
+def create_app(db_path="data/nonprofits.db", *, review_directory=None):
     load_project_env()
     path = Path(db_path).expanduser().resolve()
     if not path.is_file():
@@ -426,4 +426,7 @@ def create_app(db_path="data/nonprofits.db"):
                 abort(404)
         return redirect(url_for("detail", lead_id=lead_id, draft=draft_id, **_list_state()) + "#outreach", code=303)
 
+    if review_directory is not None:
+        from .review import register
+        register(app, review_directory)
     return app

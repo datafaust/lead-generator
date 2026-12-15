@@ -142,8 +142,45 @@ def main(argv=None):
             vp.add_argument('--semantic-backend', choices=('openrouter','ollama'), default='openrouter')
             vp.add_argument('--semantic-budget', type=float, help='Cumulative USD ceiling for this receipt directory (maximum 0.25)')
             vp.add_argument('--local-semantic', action='store_true', help='Use installed local Ollama model; no hosted fallback')
+    pipeline = sub.add_parser('prepare-prospects', help='Isolated M8 pipeline; prepare, preview or execute explicitly')
+    pipeline.add_argument('action', choices=('prepare', 'preview', 'run', 'status'))
+    pipeline.add_argument('--directory', required=True)
+    pipeline.add_argument('--campaign', default='business_paid')
+    pipeline.add_argument('--settings', help='Local JSON ResearchSettings; explicit model and cumulative budget')
+    pipeline.add_argument('--id', action='append', dest='organization_ids')
+    pipeline.add_argument('--limit', type=int, default=10)
+    pipeline.add_argument('--completion-budget', type=float, default=.25)
+    pipeline.add_argument('--max-failures', type=int, default=3)
+    pipeline.add_argument('--batch-size', type=int, help='Process at most this many members of the declared cohort')
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
+    if args.command == 'prepare-prospects':
+        from . import pipeline as preparation
+        from .research_types import ResearchSettings
+        from .verification import load_json
+        try:
+            directory = Path(args.directory).resolve()
+            if args.action == 'prepare':
+                report = preparation.prepare(args.db, directory)
+            elif args.action == 'status':
+                with read_only(directory / 'review.db') as db:
+                    report = [dict(r) for r in db.execute('SELECT organization_id,stage,status,updated_at FROM pipeline_stages ORDER BY organization_id,rowid')]
+            else:
+                if not args.settings:
+                    raise ValueError('--settings required for preview/run')
+                settings = ResearchSettings(**load_json(args.settings))
+                settings.validate()
+                if args.action == 'preview':
+                    with read_only(directory / 'review.db') as db:
+                        report = dict(organization_ids=preparation.selection(db, args.campaign, settings,
+                            args.limit, args.organization_ids), settings=settings.configuration(), paid_calls=0)
+                else:
+                    report = preparation.execute(directory, args.campaign, settings, limit=args.limit,
+                        organization_ids=args.organization_ids, completion_budget=args.completion_budget, max_failures=args.max_failures, batch_size=args.batch_size)
+            print(json.dumps(report, indent=2))
+            return 0
+        except (ValueError, TypeError, KeyError, OSError, sqlite3.Error):
+            parser.error('Pipeline stopped; inspect stage statuses and existing financial journals. No automatic retry.')
     if args.command in ('research-verify', 'research-verification-history'):
         from .verification import verify_research_run, verification_history, load_json
         try:

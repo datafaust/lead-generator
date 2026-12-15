@@ -1,0 +1,45 @@
+{% extends 'base.html' %}
+{% block title %}{{ row.payload.name }} · Review{% endblock %}
+{% macro fields() %}<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="revision" value="{{ row.revision }}">{% endmacro %}
+{% macro citations(refs) %}{% for ref in refs %}<blockquote>{{ ref.quote }}<br>{% if ref.source_url|website_href %}<a href="{{ ref.source_url|website_href }}" rel="noreferrer">{{ ref.source_url }}</a>{% endif %} · {{ ref.document_id }} / block {{ ref.excerpt_index }}</blockquote>{% endfor %}{% endmacro %}
+{% macro values(item) %}<dl>{% for key, value in item.items() %}<dt>{{ key|replace('_',' ') }}</dt><dd>{% if value is string %}{{ value }}{% else %}<pre class="review-text">{{ value|tojson(indent=2) }}</pre>{% endif %}</dd>{% endfor %}</dl>{% endmacro %}
+{% block content %}
+<a href="{{ url_for('review_queue') }}">← Review queue</a>
+<h1>{{ row.payload.name }}</h1>
+<p>Evaluation only · Review: <strong>{{ row.prospect_status }}</strong> · Contact: <strong>{{ row.contact_status }}</strong> · Draft: <strong>{{ row.draft_status }}</strong></p>
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+{% if row.hold %}<p role="alert">{{ row.hold }}</p>{% endif %}
+<p>Research originally {{ row.payload.original_research_status }}; identity {{ row.payload.identity_status }}. Source publication is evidence, not proof of current need, authority or deliverability.</p>
+<form method="post">{{ fields() }}<label>Review note <input name="note" maxlength="1000"></label><button name="action" value="defer">Defer prospect</button> <button name="action" value="reject">Reject prospect</button> <button name="action" value="resume">Resume review</button></form>
+<h2>Qualifications and restrictions</h2>
+<ul>{% for restriction in row.payload.restrictions %}<li>{{ restriction }}</li>{% endfor %}</ul>
+<h2>Organizational findings and evidence · pending-review</h2>
+{% for claim in row.payload.findings.claims %}<article id="{{ claim.claim_id }}"><h3>{{ claim.claim_id }}</h3><p>{{ claim.claim }}</p>{{ citations(claim.citations) }}</article>{% else %}<p>Missing findings.</p>{% endfor %}
+<h2>Opportunity hypotheses · {{ 'pending-review' if row.payload.opportunity else 'missing' }}</h2>
+<p>Exploratory hypotheses. Review the evaluator qualifications before using any proposed solution or discovery question.</p>
+{% for quality in row.payload.quality_reviews if quality.stage == 'opportunity' %}{{ values(quality) }}{% endfor %}
+{% if row.payload.opportunity %}{% for opportunity in row.payload.opportunity.answer.opportunities %}<details><summary>{{ opportunity.title }}</summary>{{ values(opportunity) }}</details>{% else %}<p>No opportunity identified.</p>{% endfor %}{% endif %}
+<h2>Contact candidates · {{ row.contact_status }}</h2>
+<p>Approval is for this evaluation workspace only. Roles do not establish purchasing authority. No inferred person/mailbox association is accepted.</p>
+{% for candidate in row.payload.contacts.candidates %}<details {% if candidate.candidate_id == row.contact_id %}open{% endif %}><summary>{{ candidate.candidate_id }} · {{ candidate.name or 'Organizational channel' }}{% if candidate.channel %} · {{ candidate.channel.value }}{% endif %}{% if candidate.candidate_id == row.contact_id %} · approved{% endif %}</summary>{{ values(candidate) }}
+{% for ref in candidate.channel_refs %}{% for document in row.payload.contacts.documents if document.document_id == ref.document_id %}<p>Source: {% if document.url|website_href %}<a href="{{ document.url|website_href }}" rel="noreferrer">{{ document.url }}</a>{% endif %} · {{ document.retrieved_at }}</p>{% endfor %}{% endfor %}</details>{% else %}<p>Missing candidates.</p>{% endfor %}
+<form method="post">{{ fields() }}{% if candidates %}<label>Candidate <select name="candidate_id">{% for candidate in candidates %}<option value="{{ candidate.candidate_id }}">{{ candidate.channel.kind }} · {{ candidate.channel.value }}</option>{% endfor %}</select></label><button name="action" value="contact_approve" {% if row.hold %}disabled{% endif %}>Explicitly approve contact</button>{% endif %}<button name="action" value="contact_reject">Reject contact</button> <button name="action" value="contact_defer">Defer contact</button></form>
+<h2>Email draft · {{ row.draft_status }}</h2>
+{% for quality in row.payload.quality_reviews if quality.stage == 'outreach' %}{{ values(quality) }}{% endfor %}
+{% if row.draft %}
+<form method="post" id="review-edit-form">{{ fields() }}
+<label>Subject <input id="draft-subject" name="subject" maxlength="200" required value="{{ row.draft.edited_subject if row.draft.edited_subject is not none else row.draft.generated_subject }}"></label>
+<label>Body <textarea id="draft-body" name="body" maxlength="4000" rows="12" required>{{ row.draft.edited_body if row.draft.edited_body is not none else row.draft.generated_body }}</textarea></label>
+<button name="action" value="edit">Save human revision</button>
+</form>
+<p>Save changes before approving. Any edit clears draft approval.</p>
+<form method="post">{{ fields() }}<label><input type="checkbox" name="review_confirmed" value="yes" required> I reviewed the saved text, evidence, restrictions, sender claims and recipient for this individual message.</label><button name="action" value="draft_approve" {% if row.hold or row.contact_status != 'approved' %}disabled{% endif %}>Approve saved draft</button></form>
+<form method="post">{{ fields() }}<button name="action" value="draft_reject">Reject draft</button> <button name="action" value="draft_defer">Defer draft</button></form>
+<button id="copy-draft" type="button">Copy subject and body</button><span id="copy-status" role="status"></span>
+<p>Copying is for manual use and does not authorize sending. Confirm recipient, deliverability and applicable outreach requirements separately.</p>
+{% else %}<p>No editable accepted model draft. {{ row.payload.outreach.abstention_reason if row.payload.outreach else 'Missing outreach result.' }}</p>{% endif %}
+<details><summary>Original model result · unchanged · {{ row.payload.outreach.status if row.payload.outreach else 'missing' }}</summary><pre class="review-text">{{ row.payload.outreach|tojson(indent=2) }}</pre></details>
+<details><summary>Provenance</summary>{{ values(row.payload.provenance) }}</details>
+<details><summary>Human review history</summary>{% for event in row.events %}<p>{{ event.recorded_at }} · {{ event.action }}</p><pre class="review-text">{{ event.details_json }}</pre>{% else %}<p>No human review actions recorded.</p>{% endfor %}</details>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='outreach.js') }}" defer></script>{% endblock %}

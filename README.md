@@ -482,3 +482,34 @@ The Pace/Naz refinement evaluation is complete; its checkpoint prevents repeats.
 Neither generated draft is approved for outreach. No contact is accepted or message
 sent. See [results, accounting and limitations](docs/M6_OUTREACH_PILOT.md). Existing
 OpenRouter settings suffice; no dependencies or configuration were added.
+
+### M7 isolated prospect review
+
+The retained four-prospect evaluation can be reviewed in the existing viewer:
+
+```sh
+.venv/bin/python leads_web.py --review-directory data/validation/m7-human-review --port 5057
+```
+
+Open `http://127.0.0.1:5057/review`. The queue joins evidence, qualifications, contacts,
+opportunities and editable drafts. Explicit contact/message review, rejection and
+deferral are saved only in the isolated copy. Original model text remains separate;
+editing clears message approval. Copy subject/body for manual use. No sending or
+Gmail integration exists, and evaluation approvals never update canonical contacts.
+All existing viewer write actions are disabled in this mode.
+
+If the private workspace is absent, prepare a new one from retained local artifacts:
+`.venv/bin/python scripts/prepare_prospect_review.py --output data/validation/m7-human-review`.
+No inference, research or provider calls are made. See [workflow, retained outcomes,
+limitations and installation decisions](docs/M7_PROSPECT_REVIEW.md).
+
+### Integrated prospect preparation (M8, isolated workspaces)
+
+`nonprofit-leadgen prepare-prospects` offers `prepare`, `preview`, `run` and `status`.
+It combines existing research, verification, contact refinement, opportunity analysis
+and drafting into the M7 review queue, with persisted stage statuses, bounded serial
+execution and resumability. `prepare` backs up the selected database and migrates
+only the copy; `preview` makes no provider calls. A live `run` requires a separately
+authorized scope/budget and explicit settings JSON. No live execution is authorized
+by the implementation milestone. See [M8 workflow and pilot proposal](docs/M8_PIPELINE.md)
+for commands, accounting/interruption limits, synthetic evaluation and security review.

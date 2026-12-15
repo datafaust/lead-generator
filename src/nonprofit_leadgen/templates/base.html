@@ -10,6 +10,7 @@
   <header class="site-header">
     <div class="wrap header-inner">
       <a class="brand" href="{{ url_for('index') }}"><span class="brand-mark">N</span><span>Nonprofit Leadgen</span></a>
+      {% if config.EVALUATION_REVIEW %}<a href="{{ url_for('review_queue') }}">Prospect review</a>{% endif %}
       <a href="{{ url_for('research') }}">Research priorities</a><span class="header-label">Local lead workspace</span>
     </div>
   </header>

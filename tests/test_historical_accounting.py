@@ -6,6 +6,7 @@ The test-only row projection exercises validation, never declares dispatch scope
 import hashlib
 import json
 import sqlite3
+import shutil
 from pathlib import Path
 
 import pytest
@@ -117,7 +118,7 @@ ROOT = Path(__file__).resolve().parents[1] / 'data' / 'validation'
 
 
 @pytest.fixture
-def retained_history():
+def retained_history(tmp_path):
     evaluation = ROOT / 'm325-naz'
     prior = ROOT / 'm323' / 'billing'
     database = evaluation / 'isolated.db'
@@ -128,9 +129,54 @@ def retained_history():
     def hashes():
         return {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
     before = hashes()
-    connection = sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True)
+    # Freeze the compatibility era (Runs 1–13, the original 77 settlements,
+    # and the then-empty later journal). Never use mutable dispatch reviews.
+    # Only temporary fixture copies are rebased; all evidence/metrics stay exact.
+    frozen = tmp_path / 'history'
+    frozen.mkdir()
+    snapshot = load_json(evaluation / 'accounting-scope-snapshot.json')
+    evaluation_copy = frozen / '1-evaluation'
+    evaluation_copy.mkdir()
+    directories = {old: str(evaluation_copy / 'billing' if Path(old).parent == evaluation.resolve() else frozen / f'0-journal-{i}')
+                   for i, old in enumerate(snapshot['scope']['directories'])}
+    def rebase(value):
+        if isinstance(value, str):
+            for old, new in directories.items():
+                value = value.replace(old, new)
+            return value
+        if isinstance(value, list):
+            return [rebase(v) for v in value]
+        if isinstance(value, dict):
+            return {rebase(k): rebase(v) for k, v in value.items()}
+        return value
+    for original, fingerprint in snapshot['journal_snapshots'].items():
+        source = Path(original)
+        assert digest(load_json(source)) == fingerprint
+        destination = Path(rebase(original))
+        destination.parent.mkdir(exist_ok=True)
+        shutil.copyfile(source, destination)
+    temporary_database = frozen / 'isolated.db'
+    with sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True) as original:
+        with sqlite3.connect(temporary_database) as copied:
+            original.backup(copied)
+    with sqlite3.connect(temporary_database) as copied:
+        copied.execute('DELETE FROM research_runs WHERE run_id > 13')
+        for run, raw in copied.execute('SELECT run_id,configuration_json FROM research_runs').fetchall():
+            config = rebase(json.loads(raw))
+            copied.execute('UPDATE research_runs SET configuration_json=?, configuration_fingerprint=? WHERE run_id=?',
+                           (json.dumps(config), digest(config), run))
+    declaration = rebase(snapshot['scope'])
+    Path(str(temporary_database) + '.continuation-scope.json').write_text(json.dumps(
+        dict(version=1, database=str(temporary_database), scope=declaration)))
+    # The expected snapshot is path-rebased only; original content hashes unchanged.
+    (frozen / 'accounting-scope-snapshot.json').write_text(json.dumps(rebase(snapshot)))
+    shutil.copyfile(frozen / 'accounting-scope-snapshot.json', evaluation_copy / 'accounting-scope-snapshot.json')
+    connection = sqlite3.connect(temporary_database.resolve().as_uri() + '?mode=ro', uri=True)
     connection.row_factory = sqlite3.Row
     connection.execute('PRAGMA query_only=ON')
+    prior = Path(directories[str(prior.resolve())])
+    evaluation = evaluation_copy
+
     try:
         yield connection, prior, evaluation
     finally:

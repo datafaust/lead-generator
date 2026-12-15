@@ -1,3 +1,13 @@
+# M6 conclusion — 2026-12-06
+
+The pilot is concluded with Pace/Naz drafts requiring editorial review, J&W's
+unchanged rejected output and veterinary's abstention. Further tuning is deferred;
+no new inference, research or spending was performed to conclude M6. No contact or
+outbound message is approved. The next usable increment is the isolated human-review
+workflow described in [M7](M7_PROSPECT_REVIEW.md), which preserves these original
+outcomes and keeps revisions/decisions separate. Historical results below remain
+unchanged; experimental allowance is not renewed execution authorization.
+
 # M6 refinement — Pace/Naz evaluations completed (2026-12-06)
 
 This update supersedes the historical stopped-pilot status below. It does not alter

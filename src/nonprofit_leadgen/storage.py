@@ -1,5 +1,6 @@
 """SQLite persistence with source provenance and conservative identity links."""
 import json
+from contextlib import nullcontext
 import os
 import sqlite3
 import uuid
@@ -41,8 +42,8 @@ def record_email_contact(db, organization_id, sent_at):
             VALUES (?, ?, ?)""", (organization_id, sent_at, datetime.now(timezone.utc).isoformat()))
 
 
-def save_outreach_draft(db, organization_id, objective, tone, length, model, result):
-    with db:
+def save_outreach_draft(db, organization_id, objective, tone, length, model, result, *, commit=True):
+    with db if commit else nullcontext():
         cursor = db.execute("""INSERT INTO outreach_drafts
             (organization_id, objective, tone, length, model, created_at,
              generated_subject, generated_body, personalization_basis, warnings_json)

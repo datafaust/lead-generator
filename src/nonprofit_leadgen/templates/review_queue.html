@@ -1,0 +1,10 @@
+{% extends 'base.html' %}
+{% block title %}Prospect review{% endblock %}
+{% block content %}
+<h1>Prospect review queue</h1>
+<p>Isolated evaluation workspace · no sending. Approvals here never update operational contacts.</p>
+<form method="get"><label>Status <select name="status"><option value="">All</option>{% for state in states %}<option {% if selected == state %}selected{% endif %}>{{ state }}</option>{% endfor %}</select></label><button>Filter</button></form>
+<table><thead><tr><th>Prospect</th><th>Review</th><th>Contact</th><th>Draft</th></tr></thead><tbody>
+{% for row in rows %}<tr><td><a href="{{ url_for('prospect_review', run=row.run_id) }}">{{ row.payload.name }}</a></td><td>{{ row.prospect_status }}</td><td>{{ row.contact_status }}</td><td>{{ row.draft_status }}</td></tr>{% else %}<tr><td colspan="4">No prospects match.</td></tr>{% endfor %}
+</tbody></table>
+{% endblock %}

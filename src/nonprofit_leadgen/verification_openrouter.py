@@ -103,6 +103,8 @@ class OpenRouterVerifier:
                 if isinstance(exc, v.SemanticFailure):
                     raise
                 raise self.failure('capability_check_failed') from None
+            if getattr(self, 'before_dispatch', None):
+                self.before_dispatch(reservation)
             attempt = uuid.uuid4().hex
             v.write_json(self.directory / (attempt + '-reserved.json'), dict(
                 reserved_at=v.now(), reservation=reservation, spent_before=charged,
@@ -133,7 +135,15 @@ class OpenRouterVerifier:
                 metrics.update(exc.metrics)
                 error = self.failure('provider_request_failed', metrics)
             except (ValueError, KeyError, TypeError, RecursionError) as exc:
-                error = exc if isinstance(exc, v.SemanticFailure) else self.failure('invalid_provider_response', metrics)
+                from .research_schema import DossierValidationError
+                structural = (isinstance(exc, json.JSONDecodeError) or
+                    isinstance(exc, DossierValidationError) and all(e['code'] in {
+                        'missing_required_field', 'invalid_field_type', 'unexpected_json_structure',
+                        'invalid_enum', 'size_limit', 'length_limit'} for e in exc.errors))
+                if getattr(self, 'isolate_content_failures', False) and structural:
+                    error = v.SemanticFailure('completion_structure_rejected', systemic=False)
+                else:
+                    error = exc if isinstance(exc, v.SemanticFailure) else self.failure('invalid_provider_response', metrics)
             except BaseException:
                 error = self.failure('interrupted_request', metrics)
                 raise
@@ -150,8 +160,9 @@ class OpenRouterVerifier:
 
 
 def content_rejection(diagnostic):
-    """Only the explicit draft-quality outcome permits settled continuation."""
-    return diagnostic == dict(stage='local_semantic', code='draft_quality_rejected', systemic=False)
+    """Explicit content-only outcomes; financial/completion checks stay independent."""
+    return diagnostic in [dict(stage='local_semantic', code=code, systemic=False)
+                          for code in ('draft_quality_rejected', 'completion_structure_rejected')]
 
 
 def completion_payload(content, prompt, schema):
