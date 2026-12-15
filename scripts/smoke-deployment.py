@@ -4,6 +4,7 @@
 Only disposable loopback ports; no registry pulls, systemd, credentials or production access.
 Production admission/permissions are separately tested with deterministic fixtures.
 """
+import argparse
 import hashlib
 import importlib.util
 import json
@@ -95,15 +96,99 @@ with sqlite3.connect('file:/app/data/nonprofits.db?mode=ro',uri=True) as db:
     assert json.loads(output) == expected
 
 
+def publication_completion_smoke(backend):
+    """Exercise the canonical completion boundary with real containers/current data."""
+    def values():
+        output = backend.docker('exec', backend.web(), 'python', '-c',
+            "import sqlite3,json; db=sqlite3.connect('/app/data/nonprofits.db'); "
+            "print(json.dumps([r[0] for r in db.execute('SELECT value FROM preservation')]))").stdout
+        return json.loads(output)
+    expected = values()
+    readiness = backend.readiness
+    def write_after_readiness(container, image, revision):
+        checks = readiness(container, image, revision)
+        if backend.inspect(container)['HostConfig'].get('PortBindings'):
+            backend.docker('exec', container, 'python', '-c',
+                "import sqlite3; db=sqlite3.connect('/app/data/nonprofits.db'); "
+                "db.execute(\"INSERT INTO preservation VALUES ('committed publication write')\"); db.commit()")
+            expected.append('committed publication write')
+        return checks
+    backend.readiness = write_after_readiness
+    try:
+        for window in ('before_replace', 'after_replace', 'directory_fsync'):
+            backend.select(OLD)
+            backend.activate(publish=True)
+            readiness(backend.web(), OLD, d.BASELINE_REVISION)
+            backend.fail_start = window == 'after_replace'  # Exercise legacy rollback publication too.
+            engine = d.Engine(backend)
+            replace, sync = d.os.replace, d.sync_directory
+            remaining = [2 if window == 'before_replace' else 1]
+            completion_replaced = [False]
+            def final(path):
+                return json.loads(Path(path).read_text()).get('publication_pending') is False
+            def fault_replace(source, destination):
+                if remaining[0] and Path(destination) == engine.path and final(source):
+                    completion_replaced[0] = True
+                    if window == 'before_replace':
+                        remaining[0] -= 1
+                        raise KeyboardInterrupt()
+                    if window == 'after_replace':
+                        replace(source, destination)
+                        remaining[0] -= 1
+                        raise KeyboardInterrupt()
+                return replace(source, destination)
+            def fault_sync(path):
+                if (window == 'directory_fsync' and remaining[0] and completion_replaced[0] and Path(path) == backend.state
+                        and engine.path.exists() and final(engine.path)):
+                    remaining[0] -= 1
+                    raise OSError()
+                return sync(path)
+            d.os.replace, d.sync_directory = fault_replace, fault_sync
+            try:
+                result, code = engine.deploy(NEW, REV)
+                assert code == 4, result
+                if window == 'before_replace':
+                    assert result['publication_pending'] and not backend.inspect(backend.web())['State']['Running']
+                    # The same injected fault during recovery must remain recoverable.
+                    assert d.Engine(backend).recover()[1] == 4
+                    assert d.Engine(backend).load()['publication_pending']
+                    assert d.Engine(backend).recover()[1] == 0
+                else:
+                    assert result['publication_pending'] is False
+                    assert backend.inspect(backend.web())['State']['Running']
+                for _ in range(2):
+                    try:
+                        d.Engine(backend).recover()
+                    except d.Failure as exc:
+                        assert exc.reason == 'no_interrupted_transaction'
+                    else:
+                        raise AssertionError('Completed release must not be republished by recovery')
+                current_image, revision = backend.current()
+                readiness(backend.web(), current_image, revision)
+                assert values() == expected
+                assert not backend.gate.exists()
+                assert not d.Engine(backend).status()['publication_pending']
+                print('PASS: publication completion ' + window + ', recovery and committed writes', flush=True)
+            finally:
+                d.os.replace, d.sync_directory = replace, sync
+                backend.fail_start = False
+    finally:
+        backend.readiness = readiness
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--publication-completion-only', action='store_true')
+    args = parser.parse_args()
     # Simulates an incompatible candidate while using a trusted local build only.
     dockerfile = '''FROM lead-generator:lg4-candidate
 USER root
 RUN python -c "from pathlib import Path; import nonprofit_leadgen.migrations as m; p=Path(m.__file__); p.write_text(p.read_text()+'\\nMIGRATIONS += (lambda db: db.execute(\\\"CREATE TABLE synthetic_future(value TEXT)\\\"),)\\n')"
 USER 10001:10001
 '''
-    subprocess.run(['/usr/bin/docker', 'build', '-q', '-t', 'lead-generator:lg4-schema-change', '-'],
-                   input=dockerfile, text=True, stdout=subprocess.DEVNULL, check=True, timeout=120)
+    if not args.publication_completion_only:
+        subprocess.run(['/usr/bin/docker', 'build', '-q', '-t', 'lead-generator:lg4-schema-change', '-'],
+                       input=dockerfile, text=True, stdout=subprocess.DEVNULL, check=True, timeout=120)
     with tempfile.TemporaryDirectory(prefix='lg-deploy-smoke-') as temporary:
         root = Path(temporary)
         root.chmod(0o755)
@@ -129,18 +214,22 @@ USER 10001:10001
         backend.files[0].write_text(json.dumps({'services': {'web': app}, 'volumes': {'state': {}}}))
         backend.select(OLD)
         try:
-            seed = """from nonprofit_leadgen.storage import connect
+            seed = """import sys
+from nonprofit_leadgen.storage import connect
 with connect('/app/data/nonprofits.db') as db:
     for i in range(100):
         db.execute("INSERT INTO organizations(organization_id,name,date_ingested,contact_verification_status,lead_qualification_status) VALUES(?,?,'2026-12-15','none','unreviewed')", (str(i), 'Synthetic '+str(i)))
     db.execute('CREATE TABLE rehearsal_padding(value BLOB)')
-    db.execute('INSERT INTO rehearsal_padding VALUES (zeroblob(?))', (140 * 1024 * 1024,))
+    db.execute('INSERT INTO rehearsal_padding VALUES (zeroblob(?))', (int(sys.argv[1]),))
     db.execute('CREATE TABLE preservation(value TEXT)')
     db.execute("INSERT INTO preservation VALUES ('owner data')")
 """
-            backend.compose('run', '--rm', '--no-deps', '--entrypoint', 'python', 'web', '-c', seed)
+            backend.compose('run', '--rm', '--no-deps', '--entrypoint', 'python', 'web', '-c', seed, str(0 if args.publication_completion_only else 140 * 1024 * 1024))
             backend.activate(publish=True)
             backend.readiness(backend.web(), OLD, d.BASELINE_REVISION)
+            if args.publication_completion_only:
+                publication_completion_smoke(backend)
+                return
             assert int(backend.docker('exec', backend.web(), 'python', '-c',
                 "import os; print(os.path.getsize('/app/data/nonprofits.db'))").stdout) > 128 * 1024 * 1024
             result, code = d.Engine(backend).deploy(NEW, REV)
@@ -234,6 +323,7 @@ else: raise AssertionError('Mutation accepted under maintenance')
             check_data(backend, ['owner data', 'candidate write', 'candidate write'])
             assert not backend.gate.exists()
             print('PASS: explicit recovery after interrupted container replacement', flush=True)
+            publication_completion_smoke(backend)
         finally:
             for name in (backend.guard, backend.trial, backend.rehearsal): backend.remove(name)
             assert backend.project.startswith('lg-deploy-smoke-')

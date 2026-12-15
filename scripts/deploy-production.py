@@ -743,17 +743,38 @@ class Engine:
             journal['publication_pending'] = False
             self.save(journal, journal['phase'])
         except (Failure, OSError, ValueError, KeyboardInterrupt):
-            try:
-                self.b.stop_web(allow_absent=True)
-            except (Failure, OSError):
-                pass
-            return {'phase': journal['phase'], 'publication_pending': True,
-                    'reason': 'publication_requires_recovery'}, 4
+            return self.publication_failure(journal)
         return {'phase': journal['phase'], 'transaction': journal['id'],
                 'reason': journal.get('reason'), 'deployment_reason': journal.get('reason'),
                 'recovery_reason': journal.get('recovery_reason'),
                 'deployment_diagnostics': journal.get('deployment_diagnostics'),
                 'readiness': journal.get('readiness', {})}, 0
+
+    def publication_failure(self, journal):
+        # replace() may have succeeded even though save() raised (including TERM
+        # or directory fsync failure). Only the canonical journal decides whether
+        # stopping web leaves a transaction that explicit recovery can resume.
+        pending = None
+        phase = journal['phase']
+        try:
+            recorded = self.load()
+            if (recorded and recorded.get('id') == journal['id']
+                    and recorded.get('phase') in TERMINAL
+                    and type(recorded.get('publication_pending')) is bool):
+                phase, pending = recorded['phase'], recorded['publication_pending']
+        except (OSError, ValueError, KeyboardInterrupt):
+            pass
+        if pending is True:
+            try:
+                self.b.stop_web(allow_absent=True)
+            except (Failure, OSError, KeyboardInterrupt):
+                pass
+        # Completed or unreadable state must not trigger an unrecoverable stop.
+        # Keep the ready release alive; report uncertainty without claiming fsync
+        # succeeded. Unknown state requires owner inspection, not guessed history.
+        return {'phase': phase, 'publication_pending': pending,
+                'reason': ('publication_requires_recovery' if pending is True
+                           else 'publication_completion_requires_inspection')}, 4
 
     def deploy(self, image, revision):
         identity(image, revision)
@@ -801,6 +822,14 @@ class Engine:
             self.save(journal, 'validated')
             return self.finish(journal, 'succeeded')
         except (Failure, OSError, ValueError, KeyboardInterrupt) as exc:
+            try:
+                recorded = self.load()
+            except (OSError, ValueError, KeyboardInterrupt):
+                return self.publication_failure(journal)
+            if recorded and recorded.get('id') == journal['id'] and recorded.get('phase') in TERMINAL:
+                # A late interruption after finish/publish must never rewrite a
+                # committed decision as recovery_required and roll its image back.
+                return self.publication_failure(journal)
             journal['reason'] = exc.reason if isinstance(exc, Failure) else 'deployment_interrupted'
             journal['deployment_diagnostics'] = exc.diagnostics() if isinstance(exc, Failure) else {}
             self.save(journal, 'recovery_required')
@@ -819,8 +848,7 @@ class Engine:
                 self.b.configuration_matches(journal)
                 return self.publish(journal)
             except (Failure, OSError, ValueError, KeyboardInterrupt):
-                return {'phase': journal['phase'], 'publication_pending': True,
-                        'reason': 'publication_requires_recovery'}, 4
+                return self.publication_failure(journal)
         try:
             self.b.preflight()
             self.b.configuration_matches(journal)
@@ -851,6 +879,12 @@ class Engine:
             result, code = self.finish(journal, phase)
             return result, code or 3
         except (Failure, OSError, ValueError, KeyboardInterrupt) as exc:
+            try:
+                recorded = self.load()
+            except (OSError, ValueError, KeyboardInterrupt):
+                return self.publication_failure(journal)
+            if recorded and recorded.get('id') == journal['id'] and recorded.get('phase') in TERMINAL:
+                return self.publication_failure(journal)
             self.b.maintenance(True)
             try:
                 self.b.remove(self.b.trial)

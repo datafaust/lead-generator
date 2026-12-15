@@ -69,6 +69,18 @@ rolls back the decision or restores a database. The legacy image can accept writ
 after this commit point when publication begins. Failed final readiness attempts to
 stop web and retains pending publication for owner recovery. Readiness of a newly
 published process cannot be established before that process starts.
+
+Completion errors re-read the **canonical** `transaction.json`, rather than the
+in-memory flag or per-transaction archive. If the matching terminal record still
+has `publication_pending=true`, web may stop and explicit `recover` can repeat
+publication against current data. If replacement already recorded `false`, the
+ready release stays running; repeated `recover` correctly reports no interrupted
+transaction. Outer deployment/rollback handlers also preserve that committed
+outcome after a late interruption. Exit 4 still reports the filesystem/interruption
+uncertainty, without claiming a failed directory fsync succeeded. If the journal
+cannot be read, the response uses `publication_pending=null` and requests owner
+inspection without making a potentially unrecoverable stop. Inspect storage and
+preserve existing journals; do not reset history to bypass the error.
 The engine never restores a backup or overwrites configuration. If compatibility,
 integrity or recovery is uncertain, web stays stopped/gated and the journal requires
 explicit owner recovery. Committed candidate writes survive image rollback.
@@ -204,6 +216,8 @@ after unpublished legacy baseline activation, checking actual Docker port bindin
 git archive 1bebc49c89f80df236061e29885822af8933659c | docker build --build-arg REVISION=1bebc49c89f80df236061e29885822af8933659c -t lead-generator:lg4-baseline -
 docker build --build-arg REVISION=1111111111111111111111111111111111111111 -t lead-generator:lg4-candidate .
 uv run --locked --extra web python scripts/smoke-deployment.py
+# Focused completion-boundary smoke (small synthetic DB; reuses local images):
+uv run --locked --extra web python scripts/smoke-deployment.py --publication-completion-only
 ```
 
 Production permission/admission and GitHub responses are separately mocked in unit

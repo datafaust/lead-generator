@@ -558,3 +558,143 @@ def test_pending_publication_configuration_failure_never_regresses_terminal_comm
     assert d.Engine(host).load()['phase'] == 'succeeded'
     assert not host.published and host.gate.exists()
     assert 'rollback_start' not in host.calls
+
+
+@pytest.fixture
+def completion_fault(monkeypatch):
+    """Fail real atomic replacement/fsync, after the in-memory flag changed."""
+    def install(engine, window, exception, count=1):
+        original_replace, original_sync = d.os.replace, d.sync_directory
+        remaining = [count]
+        completion_replaced = [False]
+        def final_payload(source):
+            return json.loads(Path(source).read_text()).get('publication_pending') is False
+        def replace(source, destination):
+            target = Path(destination)
+            selected = target == engine.path or (window == 'archive_replace' and target.name == 'journal.json')
+            if remaining[0] and selected and final_payload(source):
+                completion_replaced[0] = target == engine.path
+                if window == 'before_replace':
+                    remaining[0] -= 1
+                    raise exception()
+                if window in {'after_replace', 'archive_replace'}:
+                    original_replace(source, destination)
+                    remaining[0] -= 1
+                    raise exception()
+            return original_replace(source, destination)
+        def sync(path):
+            if (window == 'directory_fsync' and remaining[0] and completion_replaced[0] and Path(path) == engine.path.parent
+                    and engine.path.exists() and final_payload(engine.path)):
+                remaining[0] -= 1
+                raise exception()
+            return original_sync(path)
+        monkeypatch.setattr(d.os, 'replace', replace)
+        monkeypatch.setattr(d, 'sync_directory', sync)
+        return remaining
+    return install
+
+
+@pytest.mark.parametrize('rollback', [False, True])
+@pytest.mark.parametrize('exception', [KeyboardInterrupt, OSError])
+@pytest.mark.parametrize('window', ['before_replace', 'after_replace', 'directory_fsync', 'archive_replace'])
+def test_completion_fault_uses_canonical_state_and_preserves_writes(host, completion_fault, window, exception, rollback):
+    if rollback: host.fail = 'candidate_readiness'
+    readiness = host.readiness
+    writes = []
+    def published_write(container, image, revision):
+        if not host.published:
+            return readiness(container, image, revision)
+        # This is a committed production-volume write after publication. Recovery
+        # may recreate a container, but must never restore or replace these rows.
+        writes.append(f'published write {len(writes)}')
+        with sqlite3.connect(host.database) as db:
+            db.execute('INSERT INTO preservation VALUES (?)', (writes[-1],))
+    host.readiness = published_write
+    engine = d.Engine(host)
+    remaining = completion_fault(engine, window, exception, count=2)
+    result, code = engine.deploy(NEW, REV)
+    assert code == 4 and remaining[0] == 1
+    pending = window in {'before_replace', 'archive_replace'}
+    assert result['publication_pending'] is pending
+    assert engine.load()['publication_pending'] is pending
+    assert engine.load()['phase'] == ('rolled_back' if rollback else 'succeeded')
+    assert not host.gate.exists()
+    assert host.running is not pending
+    assert host.published is not pending
+    stop_count = host.calls.count('stop_web')
+    for _ in range(2):
+        if pending:
+            result, code = d.Engine(host).recover()
+            if remaining[0] == 0 and code == 4:
+                assert result['publication_pending'] and not host.running
+                continue
+            assert code == 0 and host.running and host.published
+            pending = False
+        else:
+            with pytest.raises(d.Failure, match='no_interrupted_transaction'):
+                d.Engine(host).recover()
+            assert host.running and host.published
+            assert host.calls.count('stop_web') == stop_count
+        stop_count = host.calls.count('stop_web')
+    with sqlite3.connect(host.database) as db:
+        assert [r[0] for r in db.execute('SELECT value FROM preservation')] == ['owner data', *writes]
+
+
+@pytest.mark.parametrize('rollback', [False, True])
+def test_late_interruption_cannot_turn_completed_publication_into_rollback(host, rollback):
+    if rollback: host.fail = 'candidate_readiness'
+    engine = d.Engine(host)
+    finish = engine.finish
+    def interrupted(journal, phase):
+        finish(journal, phase)
+        with sqlite3.connect(host.database) as db:
+            db.execute("INSERT INTO preservation VALUES ('committed after completion')")
+        raise KeyboardInterrupt()
+    engine.finish = interrupted
+    result, code = engine.deploy(NEW, REV)
+    assert code == 4 and result['publication_pending'] is False
+    assert engine.load()['phase'] == ('rolled_back' if rollback else 'succeeded')
+    assert host.running and host.published and host.live_image == (OLD if rollback else NEW)
+    assert host.calls.count('rollback_start') == (1 if rollback else 0)
+    with sqlite3.connect(host.database) as db:
+        assert db.execute('SELECT value FROM preservation').fetchall() == [('owner data',), ('committed after completion',)]
+
+
+def test_unreadable_completion_journal_does_not_guess_or_stop_ready_release(host, monkeypatch):
+    engine = d.Engine(host)
+    original_replace = d.os.replace
+    def replace(source, destination):
+        original_replace(source, destination)
+        if Path(destination) == engine.path and json.loads(Path(destination).read_text()).get('publication_pending') is False:
+            monkeypatch.setattr(engine, 'load', lambda: (_ for _ in ()).throw(OSError()))
+            raise OSError()
+    monkeypatch.setattr(d.os, 'replace', replace)
+    result, code = engine.deploy(NEW, REV)
+    assert code == 4 and result['publication_pending'] is None
+    assert result['reason'] == 'publication_completion_requires_inspection'
+    assert host.running and host.published
+    assert d.Engine(host).load()['publication_pending'] is False
+
+
+@pytest.mark.parametrize('window', ['before_replace', 'after_replace', 'archive_replace'])
+def test_hard_completion_interruption_keeps_release_or_explicit_recovery(host, completion_fault, window):
+    engine = d.Engine(host)
+    readiness = host.readiness
+    def commit(container, image, revision):
+        if not host.published: return readiness(container, image, revision)
+        with sqlite3.connect(host.database) as db:
+            db.execute("INSERT INTO preservation VALUES ('committed before hard interruption')")
+    host.readiness = commit
+    completion_fault(engine, window, SystemExit)
+    with pytest.raises(SystemExit): engine.deploy(NEW, REV)
+    assert host.running and host.published and not host.gate.exists()
+    pending = window != 'after_replace'
+    assert d.Engine(host).load()['publication_pending'] is pending
+    if pending:
+        assert d.Engine(host).recover()[1] == 0
+    for _ in range(2):
+        with pytest.raises(d.Failure, match='no_interrupted_transaction'):
+            d.Engine(host).recover()
+    with sqlite3.connect(host.database) as db:
+        assert db.execute("SELECT count(*) FROM preservation WHERE value='committed before hard interruption'").fetchone()[0] == (2 if pending else 1)
+    assert host.running and host.published and host.live_image == NEW

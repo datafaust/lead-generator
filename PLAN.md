@@ -1,3 +1,40 @@
+## LG4 — publication completion recovery fix (2026-12-15)
+
+Addressed the remaining review finding against `c6974dd` on
+`feature/lg4-auto-deploy`. Publication error handling now reloads the canonical
+transaction and verifies its identity/terminal outcome before deciding whether web
+may stop. A still-pending canonical record permits explicit recovery; a completed
+record leaves the readiness-checked release operational. If read-back fails, it
+reports unknown pending state and owner inspection without guessing history or
+making a potentially unrecoverable stop. Exit 4 preserves error/uncertainty reporting;
+read-back after failed directory fsync does not establish power-loss durability.
+Late interruptions in outer deployment and rollback handlers also consult canonical
+state rather than overwriting a committed outcome as `recovery_required`.
+
+Validation: **125 targeted deployment/poller tests passed offline in 9.58 seconds**,
+with socket connections blocked and empty configuration. The 22 added cases cover
+TERM-style and hard interruptions before/after completion replacement, post-replace
+filesystem errors/directory fsync, archive versus canonical state, repeated recovery,
+unreadable state, late outer-handler interruption for deployment and rollback, and
+preservation of writes committed after publication. **All three focused disposable
+Docker scenarios passed**: before replacement with repeated interrupted recovery,
+after replacement during legacy baseline rollback publication, and directory-fsync
+failure. Each checks real process readiness, persisted transaction state and all
+committed publication writes. Test containers and volumes were removed. Python
+syntax and whitespace checks pass. Prior broader 287-test and >140 MiB/six-scenario
+Docker results are reused for unaffected functionality; no full-suite rerun or image
+rebuild was needed. The harness now supports `--publication-completion-only` for
+these small synthetic cases and includes them in its full mode.
+
+Security review: synthetic local SQLite state and existing local images only; no
+new destination, credential, dependency, listener type or production access.
+Canonical-state reconciliation preserves transaction integrity without restoring
+backups or weakening immutable admission, isolation, configuration verification,
+schema-6 checks, capacity checks or write preservation. Genuine filesystem failure
+or unreadable journals still require owner inspection/repair. Root installation and
+operational acceptance remain separately authorized work. No push, merge, production
+deployment, paid inference, contact acceptance or outbound messages occurred.
+
 ## LG4 — independent review remediation (2026-12-15)
 
 Addressed the three findings against `1970326` on the existing
