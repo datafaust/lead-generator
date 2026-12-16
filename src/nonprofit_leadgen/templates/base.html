@@ -3,13 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{% block title %}Leads{% endblock %} · Nonprofit Leadgen</title>
+  <title>{% block title %}Leads{% endblock %} · Lead Generator</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
   <header class="site-header">
     <div class="wrap header-inner">
-      <a class="brand" href="{{ url_for('index') }}"><span class="brand-mark">N</span><span>Nonprofit Leadgen</span></a>
+      <a class="brand" href="{{ url_for('index') }}"><span class="brand-mark">L</span><span>Lead Generator</span></a>
       {% if config.EVALUATION_REVIEW %}<a href="{{ url_for('review_queue') }}">Prospect review</a>{% endif %}
       <a href="{{ url_for('research') }}">Research priorities</a><span class="header-label">Local lead workspace</span>
     </div>
