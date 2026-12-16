@@ -53,6 +53,10 @@ def prepare(source, directory):
                 PRIMARY KEY (organization_id, stage));
         ''')
     v.write_json(directory / 'pipeline.json', dict(version=VERSION, source_database=str(source)))
+    # An empty queue is reviewable before execution; approvals remain guarded.
+    v.write_json(directory / 'review-manifest.json', dict(
+        version=1, pipeline=VERSION, source_database=str(directory / 'review.db'),
+        eligibility_database=str(source), inputs={}, journals=[], spent=0))
     return dict(directory=str(directory), database=str(directory / 'review.db'))
 
 

@@ -44,7 +44,7 @@ cohort and journals. Resume with the same settings and cohort; use another isola
 workspace for a new batch. `--limit` bounds work per invocation. `--batch-size` can process a smaller initial slice of the declared cohort. Smaller invocations
 prioritize unfinished members of an already declared larger cohort; completed stages incur no further calls.
 
-Open a successfully prepared queue using the existing viewer command:
+Open the prepared queue using the existing viewer command. It is empty until a run publishes prospects; restart the viewer after a run to load its updated manifest:
 
 ```sh
 .venv/bin/python leads_web.py --review-directory NEW_DIRECTORY --port 5057

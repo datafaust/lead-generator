@@ -39,7 +39,7 @@ Gmail, acquisition, inference, contact export or canonical-contact write action.
 
 ## Open the prepared evaluation
 
-A private prepared workspace exists at `data/validation/m7-human-review/`. No listener was
+The original private workspace was prepared at `data/validation/m7-human-review/`; it is not committed and its current availability is unverified. See [recovery instructions](REVIEW_RECOVERY.md). No listener was
 started during implementation or validation. To review locally:
 
 ```sh
