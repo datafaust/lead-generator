@@ -31,6 +31,16 @@ def app(tmp_path, monkeypatch):
     return web_app
 
 
+def test_shared_brand_and_title(app):
+    client = app.test_client()
+    for path in ("/", "/leads/lead-0"):
+        response = client.get(path)
+        assert response.status_code == 200
+        assert b" \xc2\xb7 Lead Generator</title>" in response.data
+        assert b'<a class="brand" href="/"><span class="brand-mark">L</span><span>Lead Generator</span></a>' in response.data
+        assert b"Nonprofit Leadgen" not in response.data
+
+
 def test_list_pagination_search_and_borough(app):
     client = app.test_client()
     first = client.get("/")
