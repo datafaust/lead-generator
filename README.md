@@ -19,6 +19,35 @@ See [M1 inventory, validation, commands, deployment and rollback](docs/M1.md) an
 
 The project provides a local Python CLI for importing two public NYC datasets, normalizing records, storing provenance in SQLite, and exporting safe CSV. A local web viewer displays leads and creates editable outreach drafts with Ollama. Manually invoked commands check website reachability and extract public general contact inboxes. Deterministic campaign ranking supports local research previews. The application never sends messages.
 
+## Production access and development workflow
+
+The private production viewer is at https://qtb-server.tail62897c.ts.net:8443/
+for authorized Tailscale users. See [production configuration](docs/PRODUCTION.md)
+for access, operation and local verification details.
+
+Develop locally with Python 3.12+ and `uv`. Use a disposable database with synthetic
+or fixture data for development and testing; do not use the production database or
+real credentials. From the project root:
+
+```sh
+uv sync --locked --extra web
+uv run python leads_web.py --db /tmp/lead-generator-dev.db
+# In another terminal, run the offline regression suite:
+uv run --locked --extra web python scripts/test-offline.py
+```
+
+The local viewer listens at http://127.0.0.1:5055/. The offline test runner blocks
+network connections and isolates test configuration. See [setup and commands](#setup-and-commands)
+for more local options.
+
+Open a pull request for review. CI validates pull requests and main pushes with
+locked dependencies, offline tests, an image build and fixture-based smoke tests.
+After a change is merged to `main`, CI publishes the validated image and its
+revision-bound receipt. If the owner has installed and enabled the automatic
+poller, it can deploy an eligible validated main revision; installation and enabling
+require owner review and baseline verification. See [automatic deployment](docs/AUTOMATIC_DEPLOYMENT.md)
+for admission, operation and recovery.
+
 ## Setup and commands
 
 Requires Python 3.12+ and `uv`. The recommended setup creates `.venv` and installs the locked project and test dependencies:
