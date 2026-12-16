@@ -1,0 +1,5 @@
+# Owner installs at /srv/lead-generator/deployment/compose.isolated.yaml.
+# Deployment readiness runs without any published port, including for legacy images.
+services:
+  web:
+    ports: !reset []

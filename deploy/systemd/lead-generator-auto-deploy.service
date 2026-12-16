@@ -1,0 +1,18 @@
+[Unit]
+Description=Check approved Lead Generator publications
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+StateDirectory=lead-generator-auto-deploy
+StateDirectoryMode=0700
+ExecStart=/usr/local/libexec/lead-generator-auto-deploy
+# Allow the script's bounded deploy call to time out first. Never forcibly kill
+# Docker jobs: the existing engine's journal and explicit recovery own safety.
+TimeoutStartSec=55min
+TimeoutStopSec=5min
+KillMode=process

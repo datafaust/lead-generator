@@ -1,3 +1,176 @@
+## LG4 — publication completion recovery fix (2026-12-15)
+
+Addressed the remaining review finding against `c6974dd` on
+`feature/lg4-auto-deploy`. Publication error handling now reloads the canonical
+transaction and verifies its identity/terminal outcome before deciding whether web
+may stop. A still-pending canonical record permits explicit recovery; a completed
+record leaves the readiness-checked release operational. If read-back fails, it
+reports unknown pending state and owner inspection without guessing history or
+making a potentially unrecoverable stop. Exit 4 preserves error/uncertainty reporting;
+read-back after failed directory fsync does not establish power-loss durability.
+Late interruptions in outer deployment and rollback handlers also consult canonical
+state rather than overwriting a committed outcome as `recovery_required`.
+
+Validation: **125 targeted deployment/poller tests passed offline in 9.58 seconds**,
+with socket connections blocked and empty configuration. The 22 added cases cover
+TERM-style and hard interruptions before/after completion replacement, post-replace
+filesystem errors/directory fsync, archive versus canonical state, repeated recovery,
+unreadable state, late outer-handler interruption for deployment and rollback, and
+preservation of writes committed after publication. **All three focused disposable
+Docker scenarios passed**: before replacement with repeated interrupted recovery,
+after replacement during legacy baseline rollback publication, and directory-fsync
+failure. Each checks real process readiness, persisted transaction state and all
+committed publication writes. Test containers and volumes were removed. Python
+syntax and whitespace checks pass. Prior broader 287-test and >140 MiB/six-scenario
+Docker results are reused for unaffected functionality; no full-suite rerun or image
+rebuild was needed. The harness now supports `--publication-completion-only` for
+these small synthetic cases and includes them in its full mode.
+
+Security review: synthetic local SQLite state and existing local images only; no
+new destination, credential, dependency, listener type or production access.
+Canonical-state reconciliation preserves transaction integrity without restoring
+backups or weakening immutable admission, isolation, configuration verification,
+schema-6 checks, capacity checks or write preservation. Genuine filesystem failure
+or unreadable journals still require owner inspection/repair. Root installation and
+operational acceptance remain separately authorized work. No push, merge, production
+deployment, paid inference, contact acceptance or outbound messages occurred.
+
+## LG4 — independent review remediation (2026-12-15)
+
+Addressed the three findings against `1970326` on the existing
+`feature/lg4-auto-deploy` branch. Publication receipts, immutable image admission,
+schema-6/no-schema-change rehearsal, verified backups, current-data image rollback,
+manual writer exclusion, root installation and systemd polling remain in place.
+
+- Deployment/rollback activation now uses a protected Compose overlay removing all
+  published web ports, including for legacy baseline `1bebc49`. Isolation is part
+  of Docker container configuration and survives engine termination/restarts.
+  Only after isolated readiness does the engine durably commit the outcome and
+  begin final port publication. `publication_pending` requires explicit recovery
+  after interruption; recovery resumes the committed image rather than rolling
+  back that decision. Published-process readiness still runs. Tailscale and the
+  existing production project, volume and loopback port are unchanged.
+- Recovery rediscovers the entire bounded configuration input set (base Compose,
+  optional override, both installed overlays and all protected config files), then
+  compares path sets and hashes. Added/removed files and new overrides reject
+  recovery in both an existing engine and a fresh invocation.
+- Backup and rehearsal use private disk scratch instead of fixed-size tmpfs.
+  Before stopping web, read-only live sizing includes database pages/file size and
+  WAL; free space must cover six sizes plus 64 MiB. The backup helper's temporary
+  copy is removed before rehearsal, which rechecks five backup sizes plus 64 MiB.
+  Network-disabled helpers retain UID 10001, resource limits and isolated mounts.
+  Protected transaction backups remain durable and are never automatically restored.
+
+Validation: 287 targeted socket-blocked tests passed in 15.60 seconds. After the
+backup cleanup-order adjustment, all 103 deployment/poller tests passed in 5.70
+seconds; the explicit backup-before-rehearsal cleanup assertion also passed. New
+regressions cover legacy activation interruption, commit-before-publication,
+interrupted publication before/after exposure, failed final readiness, complete
+configuration additions/removals/hash changes, isolation-overlay rendering and
+capacity rejection before shutdown. Python syntax and whitespace checks pass.
+The final disposable Docker harness passed all six scenarios using the unchanged
+local baseline/candidate application images: >140 MiB database backup and isolated
+CLI/WSGI rehearsal, successful publication, real readiness-failure rollback with
+committed-write preservation, future-schema rejection, startup-failure rollback,
+and both interrupted legacy activation and missing-container recovery. In the
+legacy interruption case, actual Docker port bindings were absent and the previous
+loopback endpoint refused connection; explicit recovery republished successfully.
+All disposable test containers and volumes were removed.
+
+Installation requires the additional root-controlled `compose.isolated.yaml`.
+Preflight verifies Compose `!reset` rendering before downtime; finish old pending
+transactions using their original installed toolset before upgrading. README and
+installation/recovery instructions now explain the commit point and scratch sizing.
+No production access, operational installation, push, merge, production deployment, paid
+inference, contact acceptance or outbound communication occurred.
+
+Security review: only synthetic local test data and existing local test images
+were used. Disk scratch is private beneath root-controlled ancestors; networkless
+helpers have no new destinations or credentials. Published-port exclusion protects
+against application maintenance bypass by the legacy image. Trusted host/Docker
+users can still access container networks/volumes; manual writers must remain
+stopped. Capacity checks do not reserve disk and cannot guarantee against concurrent
+consumption, hardware failure or existing timeouts. Legacy writes may resume after
+the durable commit point even if final publication cleanup is interrupted; those
+writes remain current data and are never overwritten by rollback. Owner approval
+is still required for installation/operational acceptance; none was performed.
+
+## LG4 — automatic production deployment (2026-12-15)
+
+Implemented on `feature/lg4-auto-deploy`, based on main `1bebc49` after the
+operator reported healthy schema-6 Compose hosting on qtb-server, private HTTPS
+8443 and backend 5055. This task did not inspect or modify that installation.
+Reference: Procurement Guru's `da61244` deployment/readiness engine in the requested
+checkout and its `9839f26` / `feat/pg-m7-auto-deploy` publication receipt and poller
+in the existing M7 worktree. Both reference checkouts remain unchanged.
+
+Reused fixed-repository digest/OCI contract admission, host flock, persistent web
+maintenance gate, private/fsynced transaction and configuration snapshots, verified
+SQLite backup, isolated CLI migration/WSGI rehearsal, unpublished trial, route and
+integrity readiness, activation and current-database image rollback. LG has no
+production nightly/background-job scheduler, so its reference-specific inhibition
+and operation-lock wrapper were omitted. Manual writers must respect deployment
+exclusion. Automatic releases retain schema 6 and identical schema definitions;
+future schema migrations need separate reviewed maintenance. Backups are never
+automatically restored and committed candidate writes survive image rollback.
+
+Main-only publication now writes a bot-created `lead-generator/image` status with
+the exact validated/pushed digest and run/attempt URL. The token gains only
+`statuses: write` beside existing publication permission. The owner-installed
+five-minute systemd poller requires current main, successful push workflow
+`455666170`, matching newest receipt and descendant history, refreshes admission,
+and delegates to the root engine. Public workflow identity was verified with one
+anonymous GitHub metadata GET; no credentials or organization data were sent.
+Failed/uncertain revisions are retained without automatic retries; nonterminal
+engine state latches suspension and requires explicit recovery/resume.
+
+Production count verification is a required initialization gate. The installed
+utility compares a consistent read-only snapshot of all 21 production table
+counts against a protected owner-provided schema-6 migration baseline. Missing,
+partial, mismatched or wrong-schema baselines prevent initialization; initialization
+also rechecks the selected revision. No production counts or baseline were accessed
+or fabricated here. **Do not enable the timer until owner-run count verification
+and independent review succeed.** Installation and operational acceptance remain
+separate; no production credentials were used or supplied to development/CI.
+
+Validation:
+
+- **267 targeted offline tests passed in 14.87 seconds**, covering publication/run
+  identity, stale/failed/pending releases, root delegation, locking, gate behavior
+  across lead/workspace mutations, baseline initialization failures, interrupted
+  transactions, no-restore rollback, sanitized failures, real Compose rendering,
+  plus existing production/configuration/web/foundation/review compatibility.
+- Built a baseline image from the exact `1bebc49` Git archive and the candidate
+  from the allowlisted context. Extended packaging Docker smoke passed unchanged:
+  invalid database rejection, schema-2 backup/migration/restore, Gunicorn routes,
+  HTTPS/8443 CSRF, runtime controls and committed-data persistence.
+- The new disposable deployment harness passed with 100 synthetic organizations:
+  baseline bootstrap and actual CLI backup/rehearsal; successful deployment;
+  real HTTP readiness-failure rollback preserving a committed candidate write;
+  future-schema rejection on the isolated copy; failed startup rollback; and
+  explicit recovery after interrupted replacement with no web container. Only
+  random local test projects were used; all test containers/volumes were removed.
+- Actionlint 1.7.11 passed without network access. systemd unit syntax passed using
+  a temporary executable substitute, not an installed production tool. Python
+  syntax, shell syntax and whitespace checks passed. No new dependencies; the
+  full regression suite and real-data migration rehearsal were not repeated.
+
+See [LG4 installation and recovery](docs/AUTOMATIC_DEPLOYMENT.md). Owner acceptance
+still covers root installation/configuration permissions, actual production counts,
+first hosted receipt publication/GHCR admission, systemd execution and HTTPS 8443.
+No merge, push, host installation, timer enabling, production access or deployment
+occurred. No paid API requests, contact acceptance or outbound messages occurred.
+
+Security review: only public GitHub release metadata is read by the poller; GHCR
+pull credentials stay owner-managed on the host, publication uses ephemeral CI
+credentials, and development agents receive neither. Backups/config snapshots stay
+private/local with no automatic pruning or upload. Helper networks are disabled;
+rehearsal alone receives read-only application configuration. Strict identities,
+argument arrays, protected installation, maintenance and durable intent address
+injection, exfiltration and write/recovery risks. Trusted repository/root ownership,
+manual writer coordination, storage capacity/off-host backups and owner acceptance
+remain necessary. Tests and metadata/contract labels do not guarantee security.
+
 ## Production startup review fix (2026-12-15)
 
 Addressed the independent review of `a8c64c6`: the production WSGI factory now
