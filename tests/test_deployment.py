@@ -22,9 +22,9 @@ NEW = d.REPOSITORY + '@sha256:' + 'a' * 64
 REV = '1' * 40
 
 
-def labels(revision=REV):
+def labels(revision=REV, schema=6):
     return {'org.opencontainers.image.source': 'https://github.com/datafaust/lead-generator',
-            'org.opencontainers.image.revision': revision, d.CONTRACT_LABEL: d.CONTRACT,
+            'org.opencontainers.image.revision': revision, d.CONTRACT_LABEL: f'schema{schema}-v1',
             d.MAINTENANCE_LABEL: '1'}
 
 
@@ -45,8 +45,12 @@ class Fake:
             db.execute('DROP TABLE prospect_reviews')
             db.execute('DROP TABLE preparation_runs')
             db.execute('PRAGMA user_version=6')
+            db.execute("INSERT INTO organizations(organization_id,name,date_ingested,contact_verification_status,lead_qualification_status) VALUES('synthetic','Synthetic prospect','2026-12-17','none','unreviewed')")
+            db.execute("INSERT INTO source_records(source,source_record_id,organization_id,source_url,extracted_at) VALUES('synthetic','1','synthetic','https://example.test','2026-12-17')")
             db.execute('CREATE TABLE preservation(value TEXT)')
             db.execute("INSERT INTO preservation VALUES ('owner data')")
+        self.allow_upgrades = False
+        self.source_schema = self.target_schema = 6
         self.candidate_writes = False
         self.published = True
 
@@ -56,9 +60,9 @@ class Fake:
 
     def preflight(self): self.call('preflight')
     def capacity(self): self.call('capacity')
-    def current(self): return self.live_image, d.BASELINE_REVISION
+    def current(self): return self.live_image, d.BASELINE_REVISION if self.live_image == OLD else REV
     def metadata(self, image, pull=False):
-        return labels(d.BASELINE_REVISION if image == OLD else REV)
+        return labels(d.BASELINE_REVISION if image == OLD else REV, self.source_schema if image == OLD else self.target_schema)
     def snapshot(self, directory): return {}
     def configuration_matches(self, journal): self.call('configuration_matches')
     def maintenance(self, enabled):
@@ -72,13 +76,21 @@ class Fake:
         self.call('stop_web')
         if not self.exists and not allow_absent: raise d.Failure('expected_one_web_container')
         self.running = self.published = False
-    def backup(self, destination):
+    def backup(self, destination, *, expected_schema=6):
         self.call('backup')
         assert not self.running
         with sqlite3.connect(self.database) as source, sqlite3.connect(destination) as target:
             source.backup(target)
-        return d.verify_backup(destination)
-    def rehearse(self, image, backup): self.call('rehearse')
+        return d.verify_backup(destination, expected_schema)
+    def rehearse(self, image, backup, **kwargs): self.call('rehearse')
+    def automatic_schema_upgrades(self): return self.allow_upgrades
+    def database_schema(self, image):
+        with sqlite3.connect(self.database) as db:
+            return db.execute('PRAGMA user_version').fetchone()[0]
+    def migrate(self):
+        self.call('migrate')
+        from nonprofit_leadgen.migrations import migrate
+        with sqlite3.connect(self.database) as db: migrate(db)
     def select(self, image): self.image = image
     def trial_start(self):
         self.call('candidate_start' if self.image == NEW else 'rollback_start')
@@ -407,6 +419,7 @@ def test_successful_readiness_prefix_cannot_skip_routes(tmp_path, monkeypatch):
     monkeypatch.setattr(backend, 'inspect', lambda *args: {
         'Id': 'same', 'Image': 'same', 'Config': {'Image': NEW},
         'State': {'Running': True, 'Health': {'Status': 'healthy'}}})
+    monkeypatch.setattr(backend, 'metadata', lambda *a: labels())
     prefix = [{'stage': 'readiness.healthz', 'route': '/healthz', 'error_category': 'ok', 'elapsed_seconds': 0}]
     monkeypatch.setattr(backend, 'docker', lambda *a, **kw:
                         subprocess.CompletedProcess(a, 0, json.dumps(prefix), 'private'))
@@ -703,3 +716,236 @@ def test_hard_completion_interruption_keeps_release_or_explicit_recovery(host, c
     with sqlite3.connect(host.database) as db:
         assert db.execute("SELECT count(*) FROM preservation WHERE value='committed before hard interruption'").fetchone()[0] == (2 if pending else 1)
     assert host.running and host.published and host.live_image == NEW
+
+
+def schema_records(path):
+    with sqlite3.connect(path) as db:
+        return {t: db.execute('SELECT * FROM "' + t + '"').fetchall()
+                for (t,) in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+
+
+def test_upgrade_requires_explicit_owner_setting(host):
+    host.target_schema = 7
+    with pytest.raises(d.Failure, match='automatic_schema_upgrades_disabled'): deploy(host)
+    assert host.running and host.published and not host.gate.exists()
+    assert not d.Engine(host).path.exists() and 'backup' not in host.calls
+
+
+def test_upgrade_preserves_records_and_subsequent_deployment(host):
+    host.target_schema, host.allow_upgrades = 7, True
+    before = schema_records(host.database)
+    assert deploy(host)[1] == 0
+    after = schema_records(host.database)
+    assert all(after[t] == rows for t, rows in before.items())
+    assert {'preparation_runs', 'prospect_reviews'} <= after.keys()
+    assert host.database_schema(NEW) == 7
+    journal = d.Engine(host).load()
+    assert (journal['source_schema'], journal['target_schema']) == (6, 7)
+    assert host.calls.index('rehearse') < host.calls.index('migrate') < host.calls.index('candidate_start')
+    # No further migration is necessary, even if the owner disables upgrades.
+    host.allow_upgrades = False
+    assert deploy(host)[1] == 0
+    assert host.calls.count('migrate') == 1
+
+
+@pytest.mark.parametrize('failure', ['rehearse', 'migrate'])
+def test_upgrade_failure_before_commit_returns_to_compatible_image(host, failure):
+    host.target_schema, host.allow_upgrades, host.fail = 7, True, failure
+    before = schema_records(host.database)
+    result, code = deploy(host)
+    assert code == 3 and result['phase'] == ('aborted' if failure == 'rehearse' else 'rolled_back')
+    assert host.running and host.published and host.live_image == OLD
+    assert schema_records(host.database) == before
+
+
+@pytest.mark.parametrize('failure', ['candidate_start', 'candidate_readiness', 'activate', 'integrity'])
+def test_failure_after_upgrade_never_starts_incompatible_previous_image(host, failure):
+    host.target_schema, host.allow_upgrades, host.candidate_writes = 7, True, True
+    host.fail = failure
+    if failure == 'integrity':
+        def corrupt(*args):
+            with sqlite3.connect(host.database) as db:
+                db.execute('PRAGMA foreign_keys=OFF')
+                db.execute("INSERT INTO source_records(source,source_record_id,organization_id,source_url,extracted_at) VALUES('test','bad','missing','test','test')")
+            raise d.Failure('foreign_keys_failed')
+        host.readiness = corrupt
+    result, code = deploy(host)
+    assert code == 4 and result['phase'] == 'recovery_required'
+    assert result['recovery_reason'] == 'current_database_incompatible_with_previous_image'
+    assert host.gate.exists() and not host.running and not host.published
+    assert 'rollback_start' not in host.calls and 'publish' not in host.calls
+    assert host.database_schema(NEW) == 7
+    rows = schema_records(host.database)
+    assert rows['preservation'][0] == ('owner data',)
+    if failure not in {'candidate_start', 'integrity'}:
+        assert ('committed by candidate',) in rows['preservation']
+    # Explicit recovery cannot downgrade or discard the committed rows either.
+    assert d.Engine(host).recover()[1] == 4
+    assert schema_records(host.database) == rows
+
+
+@pytest.mark.parametrize('committed', [False, True])
+def test_interrupted_migration_checks_actual_database_not_journal_intent(host, committed):
+    host.target_schema, host.allow_upgrades = 7, True
+    migrate = host.migrate
+    def interrupt():
+        if committed: migrate()
+        raise SystemExit(99)
+    host.migrate = interrupt
+    with pytest.raises(SystemExit): deploy(host)
+    assert d.Engine(host).load()['phase'] == 'migrating'
+    result, code = d.Engine(host).recover()
+    assert code == (4 if committed else 3)
+    assert host.running is not committed
+    assert host.gate.exists() is committed
+    assert ('rollback_start' in host.calls) is not committed
+
+
+def test_schema_downgrade_and_unknown_contract_rejected(host):
+    host.source_schema, host.allow_upgrades = 7, True
+    with pytest.raises(d.Failure, match='schema_downgrade'): deploy(host)
+    with pytest.raises(d.Failure, match='unestablished_state'):
+        d.compatible(NEW, REV, labels(schema=8), candidate=True)
+    assert host.running and 'backup' not in host.calls
+
+
+def test_owner_flag_is_literal_protected_and_in_configuration_snapshot(tmp_path, monkeypatch):
+    backend = d.Docker(tmp_path)
+    backend.state.mkdir()
+    monkeypatch.setenv('ALLOW_AUTOMATIC_SCHEMA_UPGRADES', 'true')
+    assert backend.automatic_schema_upgrades() is False
+    flag = backend.state / 'schema-upgrades.env'
+    checked = []
+    monkeypatch.setattr(d, 'protected', lambda p: checked.append(p))
+    for text, expected in [('true', True), ('false', False)]:
+        flag.write_text('ALLOW_AUTOMATIC_SCHEMA_UPGRADES=' + text + '\n')
+        assert backend.automatic_schema_upgrades() is expected
+        assert flag in backend.configuration_inputs() and checked[-1] == flag
+    for text in ['1', 'TRUE', 'true\nOTHER=1', '$(true)']:
+        flag.write_text('ALLOW_AUTOMATIC_SCHEMA_UPGRADES=' + text + '\n')
+        with pytest.raises(d.Failure, match='invalid_schema_upgrade_configuration'):
+            backend.automatic_schema_upgrades()
+    monkeypatch.setattr(d, 'protected', lambda p: (_ for _ in ()).throw(d.Failure('unsafe_installation_permissions')))
+    with pytest.raises(d.Failure, match='unsafe_installation'): backend.automatic_schema_upgrades()
+
+
+def test_migration_container_is_unpublished_and_removed_by_existing_recovery_cleanup(tmp_path, monkeypatch):
+    backend = d.Docker(tmp_path)
+    calls = []
+    monkeypatch.setattr(backend, 'compose', lambda *a, **k: calls.append(a))
+    backend.migrate()
+    args = calls[0]
+    assert args[:4] == ('run', '--rm', '-T', '--no-deps')
+    assert args[args.index('--name') + 1] == backend.trial
+    assert args[-3:] == ('--db', d.DATABASE, 'migrate')
+    assert '--service-ports' not in args
+
+
+@pytest.mark.parametrize('target_schema', [6, 7, 8])
+def test_real_rehearsal_cli_and_wsgi_validate_schema_without_touching_source(host, target_schema):
+    import os
+    import sys
+    input_path = host.state / 'input.sqlite3'
+    rehearsal_path = host.state / 'rehearsal.sqlite3'
+    with sqlite3.connect(host.database) as source, sqlite3.connect(input_path) as target:
+        source.backup(target)
+    before = input_path.read_bytes()
+    code = d.REHEARSAL_PROBE.replace('/tmp/input.sqlite3', str(input_path)).replace('/tmp/rehearsal.sqlite3', str(rehearsal_path))
+    empty = host.state / 'app.env'
+    empty.touch()
+    result = subprocess.run([sys.executable, '-c', code, '6', str(target_schema)],
+        env={**os.environ, 'LEAD_GENERATOR_DB': str(rehearsal_path),
+             'LEAD_GENERATOR_ENV_FILE': str(empty), 'LEAD_GENERATOR_OLLAMA_ENABLED': 'false',
+             'LEAD_GENERATOR_REVIEW_DIRECTORY': ''}, capture_output=True, text=True)
+    assert (result.returncode == 0) is (target_schema == 7)
+    assert input_path.read_bytes() == before
+    if target_schema == 7:
+        original = schema_records(input_path)
+        actual = schema_records(rehearsal_path)
+        assert all(actual[t] == rows for t, rows in original.items())
+        assert len(d.verify_backup(rehearsal_path, expected_schema=7)) == 64
+
+
+def test_failed_transactional_migration_preserves_schema6_and_records(host, monkeypatch):
+    from nonprofit_leadgen import migrations
+    host.target_schema, host.allow_upgrades = 7, True
+    original = migrations.MIGRATIONS[-1]
+    def fail_after_ddl(db):
+        original(db)
+        raise ValueError('synthetic migration failure')
+    monkeypatch.setattr(migrations, 'MIGRATIONS', (*migrations.MIGRATIONS[:-1], fail_after_ddl))
+    before = schema_records(host.database)
+    result, code = deploy(host)
+    assert code == 3 and result['phase'] == 'rolled_back'
+    assert host.database_schema(OLD) == 6 and schema_records(host.database) == before
+    assert host.running and host.live_image == OLD
+
+
+@pytest.mark.parametrize('expected_schema', [6, 7])
+def test_real_readiness_probe_checks_image_schema_and_routes(host, expected_schema):
+    import os
+    import sys
+    host.migrate()
+    empty = host.state / 'app.env'
+    empty.touch()
+    # Use the real Flask handlers through an in-process HTTP adapter; no sockets.
+    adapter = '''
+import io, urllib.request, urllib.parse, urllib.error
+from nonprofit_leadgen.wsgi import application
+client = application().test_client()
+def urlopen(url, **kwargs):
+    response = client.get(urllib.parse.urlsplit(url).path)
+    if response.status_code != 200:
+        raise urllib.error.HTTPError(url, response.status_code, '', {}, None)
+    stream = io.BytesIO(response.data)
+    stream.status = response.status_code
+    return stream
+urllib.request.urlopen = urlopen
+'''
+    code = adapter + d.READINESS_PROBE.replace('/app/data/nonprofits.db', str(host.database))
+    result = subprocess.run([sys.executable, '-c', code, REV, 'True', '60', '15', str(expected_schema)],
+        env={**os.environ, 'LEAD_GENERATOR_DB': str(host.database), 'LEAD_GENERATOR_REVISION': REV,
+             'LEAD_GENERATOR_ENV_FILE': str(empty), 'LEAD_GENERATOR_OLLAMA_ENABLED': 'false',
+             'LEAD_GENERATOR_REVIEW_DIRECTORY': ''}, capture_output=True, text=True)
+    checks = d.probe_diagnostics(result.stdout)
+    assert checks, result.stderr
+    if expected_schema == 7:
+        assert result.returncode == 0 and all(c['error_category'] == 'ok' for c in checks)
+        assert checks[-1]['route'] == '/leads/<id>'
+    else:
+        assert result.returncode == 1 and checks[-1]['error_category'] == 'schema_mismatch'
+
+
+def test_migration_command_error_after_commit_requires_owner_recovery(host):
+    host.target_schema, host.allow_upgrades = 7, True
+    migrate = host.migrate
+    def committed_error():
+        migrate()
+        raise d.Failure('migration_command_failed')
+    host.migrate = committed_error
+    result, code = deploy(host)
+    assert code == 4 and result['deployment_reason'] == 'migration_command_failed'
+    assert result['recovery_reason'] == 'current_database_incompatible_with_previous_image'
+    assert host.database_schema(NEW) == 7
+    assert 'candidate_start' not in host.calls and 'rollback_start' not in host.calls
+    assert not host.running and host.gate.exists()
+
+
+def test_upgrade_publication_recovery_preserves_schema7_and_published_writes(host):
+    host.target_schema, host.allow_upgrades = 7, True
+    readiness = host.readiness
+    def publication_error(container, image, revision):
+        if not host.published: return readiness(container, image, revision)
+        with sqlite3.connect(host.database) as db:
+            db.execute("INSERT INTO preservation VALUES ('committed after upgrade publication')")
+        raise d.Failure('publication_readiness_failed')
+    host.readiness = publication_error
+    result, code = deploy(host)
+    assert code == 4 and result['publication_pending'] is True
+    assert d.Engine(host).load()['phase'] == 'succeeded'
+    host.readiness = readiness
+    assert d.Engine(host).recover()[1] == 0
+    assert host.running and host.published and host.live_image == NEW
+    assert host.database_schema(NEW) == 7
+    assert schema_records(host.database)['preservation'] == [('owner data',), ('committed after upgrade publication',)]
+    assert 'rollback_start' not in host.calls

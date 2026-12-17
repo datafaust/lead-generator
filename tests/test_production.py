@@ -108,7 +108,7 @@ def test_wsgi_rejects_invalid_state_before_application_helpers(tmp_path, monkeyp
     assert snapshot() == before
 
 
-def test_wsgi_valid_schema6_starts_without_changing_database(tmp_path, monkeypatch):
+def test_wsgi_valid_schema7_starts_without_changing_database(tmp_path, monkeypatch):
     path = tmp_path / 'database.db'
     connect(path).close()
     before = path.read_bytes(), path.stat().st_mtime_ns

@@ -20,10 +20,12 @@ spec.loader.exec_module(d)
 OLD = d.REPOSITORY + '@sha256:' + 'b' * 64
 NEW = d.REPOSITORY + '@sha256:' + 'a' * 64
 REV = '1' * 40
+UPGRADE = d.REPOSITORY + '@sha256:' + 'c' * 64
+UPGRADE_REV = '2' * 40
 
 
 class Disposable(d.Docker):
-    images = {OLD: 'lead-generator:lg4-baseline', NEW: 'lead-generator:lg4-candidate'}
+    images = {OLD: 'lead-generator:lg4-baseline', NEW: 'lead-generator:lg4-schema6-candidate', UPGRADE: 'lead-generator:lg4-candidate'}
 
     def __init__(self, root):
         super().__init__(root)
@@ -32,6 +34,9 @@ class Disposable(d.Docker):
         self.guard, self.trial, self.rehearsal = [self.project + '-' + n for n in ('backup', 'trial', 'rehearsal')]
         self.files = [root / 'compose.json']
         self.fail_candidate = self.fail_start = self.schema_change = False
+        self.allow_upgrades = False
+
+    def automatic_schema_upgrades(self): return self.allow_upgrades
 
     def configuration_inputs(self):
         return [*self.files, self.isolation, self.root / 'config' / 'app.env']
@@ -76,8 +81,8 @@ class Disposable(d.Docker):
                 "import sqlite3; d=sqlite3.connect('/app/data/nonprofits.db'); "
                 "d.execute(\"INSERT INTO preservation VALUES ('candidate write')\"); d.commit()")
         return super().readiness(container, self.images[image], revision)
-    def rehearse(self, image, backup):
-        return super().rehearse('lead-generator:lg4-schema-change' if self.schema_change else image, backup)
+    def rehearse(self, image, backup, **kwargs):
+        return super().rehearse('lead-generator:lg4-schema-change' if self.schema_change else image, backup, **kwargs)
     def trial_start(self):
         if self.fail_start and self.chosen == NEW:
             self.compose('run', '-d', '--no-deps', '--name', self.trial,
@@ -86,13 +91,13 @@ class Disposable(d.Docker):
             super().trial_start()
 
 
-def check_data(backend, expected):
-    output = backend.docker('exec', backend.web(), 'python', '-c', """import json,sqlite3
+def check_data(backend, expected, schema=6):
+    output = backend.docker('exec', backend.web(), 'python', '-c', """import json,sqlite3,sys
 with sqlite3.connect('file:/app/data/nonprofits.db?mode=ro',uri=True) as db:
-    assert db.execute('PRAGMA user_version').fetchone()[0] == 6
+    assert db.execute('PRAGMA user_version').fetchone()[0] == int(sys.argv[1])
     assert db.execute('SELECT count(*) FROM organizations').fetchone()[0] == 100
     print(json.dumps([r[0] for r in db.execute('SELECT value FROM preservation')]))
-""").stdout
+""", str(schema)).stdout
     assert json.loads(output) == expected
 
 
@@ -179,14 +184,15 @@ def publication_completion_smoke(backend):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--publication-completion-only', action='store_true')
+    parser.add_argument('--schema-upgrade-only', action='store_true')
     args = parser.parse_args()
     # Simulates an incompatible candidate while using a trusted local build only.
-    dockerfile = '''FROM lead-generator:lg4-candidate
+    dockerfile = '''FROM lead-generator:lg4-schema6-candidate
 USER root
 RUN python -c "from pathlib import Path; import nonprofit_leadgen.migrations as m; p=Path(m.__file__); p.write_text(p.read_text()+'\\nMIGRATIONS += (lambda db: db.execute(\\\"CREATE TABLE synthetic_future(value TEXT)\\\"),)\\n')"
 USER 10001:10001
 '''
-    if not args.publication_completion_only:
+    if not args.publication_completion_only and not args.schema_upgrade_only:
         subprocess.run(['/usr/bin/docker', 'build', '-q', '-t', 'lead-generator:lg4-schema-change', '-'],
                        input=dockerfile, text=True, stdout=subprocess.DEVNULL, check=True, timeout=120)
     with tempfile.TemporaryDirectory(prefix='lg-deploy-smoke-') as temporary:
@@ -224,9 +230,28 @@ with connect('/app/data/nonprofits.db') as db:
     db.execute('CREATE TABLE preservation(value TEXT)')
     db.execute("INSERT INTO preservation VALUES ('owner data')")
 """
-            backend.compose('run', '--rm', '--no-deps', '--entrypoint', 'python', 'web', '-c', seed, str(0 if args.publication_completion_only else 140 * 1024 * 1024))
+            backend.compose('run', '--rm', '--no-deps', '--entrypoint', 'python', 'web', '-c', seed, str(0 if args.publication_completion_only or args.schema_upgrade_only else 140 * 1024 * 1024))
             backend.activate(publish=True)
             backend.readiness(backend.web(), OLD, d.BASELINE_REVISION)
+            if args.schema_upgrade_only:
+                engine = d.Engine(backend)
+                try:
+                    engine.deploy(UPGRADE, UPGRADE_REV)
+                except d.Failure as exc:
+                    assert exc.reason == 'automatic_schema_upgrades_disabled'
+                else:
+                    raise AssertionError('Upgrade was enabled by default')
+                backend.allow_upgrades = True
+                result, code = engine.deploy(UPGRADE, UPGRADE_REV)
+                assert code == 0 and result['phase'] == 'succeeded', result
+                check_data(backend, ['owner data'], schema=7)
+                # Ordinary schema-7 deployments need no upgrade permission.
+                backend.allow_upgrades = False
+                result, code = engine.deploy(UPGRADE, UPGRADE_REV)
+                assert code == 0 and result['phase'] == 'succeeded', result
+                check_data(backend, ['owner data'], schema=7)
+                print('PASS: opt-in schema 6->7 migration, preservation, readiness and subsequent deployment', flush=True)
+                return
             if args.publication_completion_only:
                 publication_completion_smoke(backend)
                 return

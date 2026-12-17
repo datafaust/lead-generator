@@ -1322,3 +1322,21 @@ The operator approved the frozen A Better Balance repeat and authorized **$2.00 
 
 
 M3.1a continuation result: **Run 2 incomplete**, `dossier_validation_failed` → `missing_required_field` at `organization_identity`, reproduced offline with network forbidden. Complete 5,725-byte original output retained. Returned JSON uses an incompatible nested `organization` structure, with 16 required root fields missing; no prompt/schema/model/validation changes or repair were made. Provider completion `completed`, termination reason/provider field absent. Actual reported cost **$0.0257636**, duration **22.2786 s**, 6,009 input / 1,475 output tokens, zero retries. Counters report five searches despite configured maximum three; exact fetch count/result count not separately returned and should not be inferred as verified. Run 1/all other tables, operational database and both original import fingerprints unchanged; no contacts accepted. Offline database bytes unchanged and selected viewer HTTP 200. No application code changed; 121 focused / 366 full-suite results remain the implementation baseline, with actual offline/viewer checks performed for this request. Remaining additional M3.1a allowance **$1.9742364**, $0.25 per request, no individual reapproval required within original scope. No further request initiated. Next: audit schema forwarding/enforcement and tool counter semantics before choosing a minimal evidence-supported correction; no speculative prompt/model changes. See [updated report](docs/M3.1a.1.md) for exact diagnostics, local rejected-output files, cost/history comparison and security review.
+
+
+### Issue #18 — optional deployment schema upgrades
+
+Implemented owner-protected `deployment/schema-upgrades.env` opt-in (absent/false
+by default), explicit schema-6/schema-7 image contracts, schema-aware backup,
+rehearsal and readiness, and the existing CLI migration under deployment maintenance
+and lock. Recovery checks actual current schema before starting the previous image;
+a committed incompatible upgrade stays stopped/gated without restoring backups or
+losing candidate writes. See [owner commands and recovery](docs/AUTOMATIC_DEPLOYMENT.md).
+The schema-6 baseline/count initialization remains unchanged; later same-schema-7
+deployments need no migration. No production installation or rollout performed.
+
+Validation: 1,269 offline tests passed; 18 expected private-artifact skips and one
+existing pytest deprecation warning. Lock, dependency compatibility, Python syntax
+and whitespace checks passed. Docker execution is unavailable in this workspace
+(no daemon socket; privilege escalation disabled). Hosted CI and independent review
+remain required before owner-controlled merge.

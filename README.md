@@ -556,6 +556,12 @@ Ollama or paid inference credentials. CI tests and smoke-tests the image before
 main-only GHCR publication. Operational migration/deployment and live M8 acceptance
 remain separate; no scheduling or server installation is included.
 
+Owner-controlled automatic schema upgrades default to disabled. The existing
+[deployment engine](docs/AUTOMATIC_DEPLOYMENT.md#owner-opt-in-and-initial-schema-7-rollout-on-qtb-server)
+supports an explicit schema 6→7 opt-in with backup, rehearsal and transactional
+migration. Recovery retains current data and stops if the previous image cannot
+read the upgraded schema. Installation and the initial rollout remain owner-operated.
+
 LG4 adds owner-installed [automatic production deployment](docs/AUTOMATIC_DEPLOYMENT.md),
 adapted from Procurement Guru: validated-main publication receipts, immutable
 digests, a systemd poller, private backups, readiness checks and image rollback
