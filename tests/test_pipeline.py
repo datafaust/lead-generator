@@ -123,6 +123,14 @@ def run(directory, ids, *, mode='good', backend=None, docs=None, **kwargs):
     return result, transport
 
 
+def test_prepared_empty_workspace_opens_for_review(workspace):
+    directory, _, _ = workspace
+    app = create_app(directory / 'review.db', review_directory=directory)
+    assert app.test_client().get('/review').status_code == 200
+    # A new process can reopen the same isolated workspace.
+    assert create_app(directory / 'review.db', review_directory=directory).test_client().get('/review').status_code == 200
+
+
 def test_success_resume_duplicate_prevention_and_review(workspace):
     directory, ids, source = workspace
     backend = research_backend()

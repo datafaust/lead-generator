@@ -514,6 +514,10 @@ OpenRouter settings suffice; no dependencies or configuration were added.
 
 ### M7 isolated prospect review
 
+For a separate loopback review process and recovery of private historical artifacts, see
+[review access and recovery](docs/REVIEW_RECOVERY.md). The default production deployment
+does not enable review.
+
 The retained four-prospect evaluation can be reviewed in the existing viewer:
 
 ```sh
@@ -527,7 +531,7 @@ editing clears message approval. Copy subject/body for manual use. No sending or
 Gmail integration exists, and evaluation approvals never update canonical contacts.
 All existing viewer write actions are disabled in this mode.
 
-If the private workspace is absent, prepare a new one from retained local artifacts:
+If all required retained artifacts are present, a new workspace can be prepared (it will not contain prior review history):
 `.venv/bin/python scripts/prepare_prospect_review.py --output data/validation/m7-human-review`.
 No inference, research or provider calls are made. See [workflow, retained outcomes,
 limitations and installation decisions](docs/M7_PROSPECT_REVIEW.md).
