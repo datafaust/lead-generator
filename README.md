@@ -547,6 +547,13 @@ authorized scope/budget and explicit settings JSON. No live execution is authori
 by the implementation milestone. See [M8 workflow and pilot proposal](docs/M8_PIPELINE.md)
 for commands, accounting/interruption limits, synthetic evaluation and security review.
 
+### Synthetic production review data
+
+The offline `prepare-synthetic-reviews` command previews or appends five clearly
+marked synthetic packets for owner-selected existing businesses in schema 7.
+See [selection, backup, rehearsal and owner operation](docs/SYNTHETIC_REVIEWS.md).
+It makes no provider calls and writes no financial records.
+
 ### Production Docker packaging
 
 See [production configuration, migration, backup and CI](docs/PRODUCTION.md).

@@ -1,3 +1,29 @@
+## Synthetic production review fixtures — issue #22 (2026-12-17)
+
+Added offline `prepare-synthetic-reviews` preview/apply for five owner-selected
+existing business_paid members on schema 7. One atomic preparation batch links
+five pending reviews and explicitly synthetic drafts; fabricated evidence and
+unaccepted contact candidates remain in review JSON using reserved .invalid
+addresses. No research rows, accepted contacts, financial records, providers,
+production access or deployment. Existing M7/M8 workspaces remain separate.
+The private M8 demonstration is unavailable in this checkout; no historical real
+evaluations were recovered. The fallback and owner prerequisites, backup,
+rehearsal, verification and production operation are documented in
+[the runbook](docs/SYNTHETIC_REVIEWS.md).
+
+Validation: 55 focused tests passed; full socket-blocked suite **1,286 passed,
+18 skipped** (unavailable private historical inputs), one existing pytest warning.
+The disposable-copy rehearsal demonstrated five candidate-linked reviews, linked
+drafts, FK/integrity checks, source/existing-row preservation, duplicate rejection,
+missing inputs/holds/schema rejection and atomic failure rollback. No live calls or
+spending occurred. Docker smoke checks could not run because no Docker daemon
+socket is available. Independent review is requested through the PR label.
+
+Security review: local identities in, marked synthetic JSON/drafts stored locally;
+parameterized SQL, explicit IDs, existing authorization gates and atomic appends.
+Actual operational writes require owner approval. Synthetic content must retain
+its warnings in future interfaces and never imply verified research or approval.
+
 ## LG4 — publication completion recovery fix (2026-12-15)
 
 Addressed the remaining review finding against `c6974dd` on
