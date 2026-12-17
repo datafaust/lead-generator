@@ -152,8 +152,19 @@ def main(argv=None):
     pipeline.add_argument('--completion-budget', type=float, default=.25)
     pipeline.add_argument('--max-failures', type=int, default=3)
     pipeline.add_argument('--batch-size', type=int, help='Process at most this many members of the declared cohort')
+    synthetic = sub.add_parser('prepare-synthetic-reviews', help='Offline schema-7 fixtures for five existing businesses; preview by default')
+    synthetic.add_argument('--id', action='append', required=True, dest='organization_ids')
+    synthetic.add_argument('--apply', action='store_true', help='Append synthetic records to the explicitly selected database')
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
+    if args.command == 'prepare-synthetic-reviews':
+        from .synthetic_reviews import prepare
+        try:
+            report = prepare(args.db, args.organization_ids, apply=args.apply)
+            print(json.dumps(report, indent=2))
+            return 0
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            parser.error(f'Synthetic preparation stopped: {exc}')
     if args.command == 'prepare-prospects':
         from . import pipeline as preparation
         from .research_types import ResearchSettings
