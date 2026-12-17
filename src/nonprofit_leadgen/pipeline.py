@@ -43,7 +43,7 @@ def prepare(source, directory):
     directory.mkdir(mode=0o700, parents=False, exist_ok=False)
     backup_database(source, directory / 'review.db')
     with closing(connect(directory / 'review.db', migrate_existing=True)) as db:
-        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='prospect_reviews'").fetchone():
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='workspace_prospect_reviews'").fetchone():
             review.initialize(db)
         db.executescript('''
             CREATE TABLE pipeline_stages (

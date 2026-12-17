@@ -194,7 +194,37 @@ def _research_diagnostics(db):
     db.execute("ALTER TABLE research_runs ADD COLUMN diagnostics_json TEXT CHECK(diagnostics_json IS NULL OR length(CAST(diagnostics_json AS BLOB)) <= 4000000)")
 
 
-MIGRATIONS = (_baseline, _foundation, _qualification, _economics, _research, _research_diagnostics)
+def _preparation_reviews(db):
+    # Schema 6 review workspaces used this name for their frozen pilot data.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='prospect_reviews'").fetchone():
+        columns = {r[1] for r in db.execute("PRAGMA table_info(prospect_reviews)")}
+        if not {'run_id', 'payload_json', 'payload_sha256', 'revision'} <= columns:
+            raise ValueError("unrecognized prospect_reviews table")
+        db.execute("ALTER TABLE prospect_reviews RENAME TO workspace_prospect_reviews")
+    db.execute("""CREATE TABLE preparation_runs (
+        preparation_run_id INTEGER PRIMARY KEY, campaign_id TEXT NOT NULL,
+        campaign_version INTEGER NOT NULL, started_at TEXT NOT NULL, completed_at TEXT,
+        status TEXT NOT NULL CHECK(status IN ('running','completed','failed','interrupted')),
+        settings_json TEXT NOT NULL DEFAULT '{}', summary_json TEXT NOT NULL DEFAULT '{}',
+        FOREIGN KEY(campaign_id,campaign_version) REFERENCES campaigns(campaign_id,version))""")
+    db.execute("""CREATE TABLE prospect_reviews (
+        prospect_review_id INTEGER PRIMARY KEY,
+        organization_id TEXT NOT NULL REFERENCES organizations(organization_id),
+        preparation_run_id INTEGER NOT NULL REFERENCES preparation_runs(preparation_run_id),
+        research_run_id INTEGER REFERENCES research_runs(run_id),
+        draft_id INTEGER REFERENCES outreach_drafts(draft_id),
+        contact_id TEXT REFERENCES contacts(contact_id),
+        email_contact_id INTEGER REFERENCES email_contacts(contact_id),
+        status TEXT NOT NULL DEFAULT 'pending-review'
+            CHECK(status IN ('pending-review','approved','rejected','deferred')),
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL, reviewed_at TEXT,
+        notes TEXT NOT NULL DEFAULT '', details_json TEXT NOT NULL DEFAULT '{}',
+        UNIQUE(preparation_run_id,organization_id))""")
+    db.execute("CREATE INDEX idx_preparation_runs_campaign ON preparation_runs(campaign_id,campaign_version)")
+    db.execute("CREATE INDEX idx_prospect_reviews_org ON prospect_reviews(organization_id)")
+
+
+MIGRATIONS = (_baseline, _foundation, _qualification, _economics, _research, _research_diagnostics, _preparation_reviews)
 
 
 def migrate(db):

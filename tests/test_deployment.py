@@ -8,7 +8,9 @@ import subprocess
 import pytest
 
 from nonprofit_leadgen.storage import connect
-from nonprofit_leadgen.wsgi import REQUIRED_TABLES
+from nonprofit_leadgen.wsgi import REQUIRED_TABLES as CURRENT_TABLES
+
+REQUIRED_TABLES = CURRENT_TABLES - {'preparation_runs', 'prospect_reviews'}
 from test_prospect_review import workspace
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'scripts/deploy-production.py'
@@ -40,6 +42,9 @@ class Fake:
         self.calls = []
         self.database = root / 'nonprofits.db'
         with connect(self.database) as db:
+            db.execute('DROP TABLE prospect_reviews')
+            db.execute('DROP TABLE preparation_runs')
+            db.execute('PRAGMA user_version=6')
             db.execute('CREATE TABLE preservation(value TEXT)')
             db.execute("INSERT INTO preservation VALUES ('owner data')")
         self.candidate_writes = False

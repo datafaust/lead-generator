@@ -139,7 +139,7 @@ def test_success_resume_duplicate_prevention_and_review(workspace):
     assert backend.research.call_count == 3 and transport.posts
     with closing(connect(directory / 'review.db')) as db:
         assert db.execute('SELECT count(*) FROM pipeline_stages').fetchone()[0] == 18
-        assert db.execute('SELECT count(*) FROM prospect_reviews').fetchone()[0] == 3
+        assert db.execute('SELECT count(*) FROM workspace_prospect_reviews').fetchone()[0] == 3
         assert db.execute('SELECT count(*) FROM contacts').fetchone()[0] == 0
         row = review.get_review(db, 1)
         assert row['contact_status'] == row['draft_status'] == 'pending-review'
@@ -184,7 +184,7 @@ def test_quality_rejection_persists_to_review_and_next_record(workspace):
     result, _ = run(directory, ids[:2], mode='quality_failure')
     assert [r['status'] for r in result['results']] == ['rejected', 'rejected']
     with closing(connect(directory / 'review.db')) as db:
-        assert db.execute('SELECT count(*) FROM prospect_reviews').fetchone()[0] == 2
+        assert db.execute('SELECT count(*) FROM workspace_prospect_reviews').fetchone()[0] == 2
         assert review.get_review(db, 1)['draft_status'] == 'rejected'
         assert db.execute("SELECT count(*) FROM pipeline_stages WHERE status='rejected'").fetchone()[0] == 2
 
@@ -264,7 +264,7 @@ def test_malformed_completion_is_settled_rejected_without_blocking_records(works
     result, _ = run(directory, ids, mode='malformed')
     assert [r['status'] for r in result['results']] == ['rejected'] * 3
     with closing(connect(directory / 'review.db')) as db:
-        assert db.execute('SELECT count(*) FROM prospect_reviews').fetchone()[0] == 3
+        assert db.execute('SELECT count(*) FROM workspace_prospect_reviews').fetchone()[0] == 3
         assert db.execute("SELECT count(*) FROM pipeline_stages WHERE stage='opportunities' AND status='rejected'").fetchone()[0] == 3
     assert all(not v.load_json(f)['stop'] for f in (directory / 'completion').rglob('*-settled.json'))
     with pytest.raises(ValueError, match='unresolved_pipeline_intent'):
@@ -380,14 +380,14 @@ def test_local_review_interruption_is_atomic_and_resumable(workspace, monkeypatc
     with pytest.raises(KeyboardInterrupt):
         run(directory, ids[:1], backend=backend)
     with closing(connect(directory / 'review.db')) as db:
-        assert db.execute('SELECT count(*) FROM prospect_reviews').fetchone()[0] == 0
+        assert db.execute('SELECT count(*) FROM workspace_prospect_reviews').fetchone()[0] == 0
         assert db.execute('SELECT count(*) FROM outreach_drafts').fetchone()[0] == 0
     monkeypatch.setattr(review, 'add_prospect', original)
     result, transport = run(directory, ids[:1], backend=backend)
     assert result['results'][0]['status'] == 'completed'
     assert not transport.posts and backend.research.call_count == 1
     with closing(connect(directory / 'review.db')) as db:
-        assert db.execute('SELECT count(*) FROM prospect_reviews').fetchone()[0] == 1
+        assert db.execute('SELECT count(*) FROM workspace_prospect_reviews').fetchone()[0] == 1
         assert db.execute('SELECT count(*) FROM outreach_drafts').fetchone()[0] == 1
 
 

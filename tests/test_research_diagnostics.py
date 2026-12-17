@@ -234,7 +234,7 @@ def test_additive_diagnostics_migration_preserves_history_and_rolls_back(tmp_pat
         with pytest.raises(ValueError): migrations.migrate(db)
     assert migrations.version(db) == 5
     assert dict(db.execute('select * from research_runs').fetchone()) == before
-    assert migrations.migrate(db) == 6
+    assert migrations.migrate(db) == 7
     after = dict(db.execute('select * from research_runs').fetchone())
     assert after.pop('diagnostics_json') is None and after == before
     assert db.execute('pragma integrity_check').fetchone()[0] == 'ok'
