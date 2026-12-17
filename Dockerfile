@@ -10,7 +10,7 @@ FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1
 ARG REVISION=unknown
 LABEL org.opencontainers.image.source="https://github.com/datafaust/lead-generator" \
       org.opencontainers.image.revision="${REVISION}" \
-      com.queenstechbros.lead-generator.state-contract="schema6-v1" \
+      com.queenstechbros.lead-generator.state-contract="schema7-v1" \
       com.queenstechbros.lead-generator.maintenance="1"
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \

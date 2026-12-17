@@ -28,7 +28,7 @@ limits defer deployment; public metadata reads have bounded deadlines/size. If t
 repository becomes private, stop and review a separate credential change.
 
 The root-installed engine pulls only `ghcr.io/datafaust/lead-generator@sha256:...`,
-checks local digest presence, OCI source/revision, `schema6-v1` state contract and
+checks local digest presence, OCI source/revision, `schema6-v1` or `schema7-v1` state contract and
 maintenance support. It uses a host flock, atomic/fsynced journals and a persistent
 maintenance gate. The gate also selects a root-installed Compose isolation overlay
 that removes all published web ports. During replacement, the backend is unavailable
@@ -50,16 +50,30 @@ rehearsal scratch are private disk-backed bind mounts under `deployment/`, owned
 by container UID 10001 beneath root-controlled ancestors. There is no fixed tmpfs
 database ceiling. Capacity is checked again after backup (five backup sizes plus
 64 MiB); successful helper cleanup removes scratch, while interrupted rehearsal
-scratch may remain private in its transaction directory. Any changed
-schema or schema version is rejected. **Automatic LG4 releases retain schema 6**;
-future schema upgrades need a separately reviewed maintenance procedure.
+scratch may remain private in its transaction directory. Without owner opt-in, deployments must retain the current schema and the rehearsal
+rejects any changed schema definition. The only supported automatic upgrade is
+schema 6 to schema 7 (the preparation/review tables from #16). Both contracts require
+an exact database version; unknown contracts and downgrades are rejected.
+A schema-changing deployment requires the protected host setting described below.
+After successful rehearsal, the engine journals migration intent and runs the same
+CLI migration against current data while web is stopped. The migration uses the
+existing temporary trial container name so recovery can stop it after interruption.
+Migration is transactional; candidate startup, integrity and readiness still follow.
+Ordinary schema-7 deployments require no further migration, even if upgrades are
+subsequently disabled.
 
 An unpublished trial against current data must pass image/mount checks, health,
 integrity/foreign keys, schema, list/research/imports/readiness and sample detail
 routes. Activation also has **no published ports**, including when activating the
 legacy baseline during rollback. A killed engine leaves this isolation in Docker
 container configuration, including across Docker/host restarts. Failure returns
-to the previous image against the **current database**, with the same checks.
+to the previous image against the **current database**, with the same checks, only
+when the current schema exactly matches that image's contract. Recovery reads the
+actual schema through the network-disabled, read-only backup helper before starting
+an application. If schema 7 has committed and the previous image requires schema 6,
+recovery keeps web stopped and maintenance active with
+`current_database_incompatible_with_previous_image`. Image rollback cannot reverse
+a schema migration. No backup is automatically restored; candidate writes survive.
 
 After isolated activation passes readiness, the engine durably commits the terminal
 outcome with `publication_pending=true`. Only then does it recreate the same image
@@ -172,6 +186,107 @@ Existing owner-managed registry authentication stays on the host under root.
    resulting HTTPS `:8443` installation require owner-run acceptance. The initial
    eligible main release may be the LG4 merge commit itself.
 
+## Owner opt-in and initial schema-7 rollout on qtb-server
+
+Run these commands **on qtb-server**, from the reviewed checkout after this change
+is merged and its main CI/image receipt succeeds. These instructions do not grant
+production access to development agents. The #17 image incorrectly retained the
+schema-6 label; use the corrected schema-7 image built from this change or a later
+reviewed main revision, not that older image.
+
+Preconditions: the original installation/baseline verification above is complete,
+canonical data is schema 6, all manual writers are stopped, private backups are
+retained outside the state volume, disk space is sufficient, and status has no
+pending transaction/publication or maintenance gate. Confirm the current digest,
+revision, mounts and counts against owner records. Do not reinitialize polling state.
+Finish pending work with the original installed engine/configuration first.
+
+1. Stop scheduling and wait for any in-flight service to finish; inspect its result:
+
+   ```sh
+   sudo systemctl disable --now lead-generator-auto-deploy.timer
+   while systemctl is-active --quiet lead-generator-auto-deploy.service; do sleep 2; done
+   sudo /usr/local/libexec/lead-generator-deploy status
+   sudo journalctl -u lead-generator-auto-deploy.service -n 20 --no-pager
+   ```
+
+2. Install the reviewed engine (existing overlays and poller are unchanged):
+
+   ```sh
+   sudo install -o root -g root -m 0755 scripts/deploy-production.py /usr/local/libexec/lead-generator-deploy
+   ```
+
+3. Explicitly enable upgrades with a root-only **host file**. Its sole literal line
+   must be exactly as shown; neither `config/app.env`, checkout `.env`, exported
+   environment variables nor deployment arguments can enable it. Missing means
+   disabled. Only `true` and `false` are accepted. The file and its ancestors must
+   be root-controlled, without symlinks or group/other write permissions.
+
+   ```sh
+   printf '%s\n' 'ALLOW_AUTOMATIC_SCHEMA_UPGRADES=true' | sudo tee /srv/lead-generator/deployment/schema-upgrades.env >/dev/null
+   sudo chown root:root /srv/lead-generator/deployment/schema-upgrades.env
+   sudo chmod 0600 /srv/lead-generator/deployment/schema-upgrades.env
+   ```
+
+   This setting is snapshotted with deployment configuration. Do not add, remove
+   or edit it during a pending transaction, including recovery.
+
+4. Substitute the full reviewed main revision and immutable digest from its
+   successful `lead-generator/image` receipt (the same completed CI run/attempt):
+
+   ```sh
+   REVISION='REPLACE_WITH_40_CHARACTER_REVIEWED_MAIN_SHA'
+   IMAGE='ghcr.io/datafaust/lead-generator@sha256:REPLACE_WITH_64_CHARACTER_RECEIPT_DIGEST'
+   sudo /usr/local/libexec/lead-generator-deploy deploy --image "$IMAGE" --revision "$REVISION"
+   sudo /usr/local/libexec/lead-generator-deploy status
+   curl --fail --silent --show-error http://127.0.0.1:5055/readyz
+   ```
+
+   Require exit 0, phase `succeeded`, no maintenance/publication pending, the expected
+   revision/digest, and readiness `{"status":"ready","schema":7}`. The private
+   transaction journal records source/target schema, backup hash and all trial,
+   activation and publication checks. Reconcile organization/source/contact/research
+   counts with the pre-upgrade baseline and inspect retained review/draft records
+   through the existing viewer before accepting rollout. Preserve the transaction
+   backup and journal. No new preparation runs or reviews should exist from migration
+   alone. Existing workspace review tables, if present, are retained under
+   `workspace_prospect_reviews` by the existing migration.
+
+5. Only after owner acceptance, resume polling if previously suspended and re-enable
+   its timer. Resume preserves failed revision history; never erase it to force a retry.
+
+   ```sh
+   sudo /usr/local/libexec/lead-generator-auto-deploy --resume
+   sudo systemctl enable --now lead-generator-auto-deploy.timer
+   sudo journalctl -u lead-generator-auto-deploy.service -n 20 --no-pager
+   ```
+
+   Later same-schema releases use ordinary backup/rehearsal/readiness deployment.
+   To disable future upgrades, first stop/wait as in step 1 and ensure no pending
+   transaction, then replace the flag line with `ALLOW_AUTOMATIC_SCHEMA_UPGRADES=false`
+   using step 3 and re-enable the timer. Disabling does not downgrade data.
+
+If deployment fails or is interrupted, keep the timer disabled and every writer
+stopped. Preserve current data, SQLite companion files, gate, selector, configuration,
+journals and backups. Inspect status, then use the installed recovery command:
+
+```sh
+sudo /usr/local/libexec/lead-generator-deploy status
+sudo /usr/local/libexec/lead-generator-deploy recover
+sudo /usr/local/libexec/lead-generator-deploy status
+```
+
+Before migration commit, transactional rollback normally leaves schema 6 and recovery
+can validate/publish the previous image. After schema 7 commits, a schema-6 previous
+image is incompatible: exit 4 and continued maintenance are intentional. Repeated
+`recover` will not downgrade, restore a backup or discard committed writes. The owner
+must authorize a reviewed forward repair against preserved **current** data and
+validate it in isolation before publication; this engine provides no automatic
+cross-schema repair or restore command. Do not clear the journal/gate to force a new
+deployment or start the old image manually. A committed successful transaction with
+pending publication instead resumes the recorded schema-7 candidate through `recover`.
+Resume scheduling only after recovery and owner verification succeed.
+
 ## Operation and recovery
 
 Disable the timer and wait for its service to finish before manual maintenance:
@@ -214,7 +329,10 @@ after unpublished legacy baseline activation, checking actual Docker port bindin
 
 ```sh
 git archive 1bebc49c89f80df236061e29885822af8933659c | docker build --build-arg REVISION=1bebc49c89f80df236061e29885822af8933659c -t lead-generator:lg4-baseline -
-docker build --build-arg REVISION=1111111111111111111111111111111111111111 -t lead-generator:lg4-candidate .
+# Preserve the schema-6 candidate for the original rollback/isolation scenarios.
+git archive 54add18 | docker build --build-arg REVISION=1111111111111111111111111111111111111111 -t lead-generator:lg4-schema6-candidate -
+docker build --build-arg REVISION=2222222222222222222222222222222222222222 -t lead-generator:lg4-candidate .
+uv run --locked --extra web python scripts/smoke-deployment.py --schema-upgrade-only
 uv run --locked --extra web python scripts/smoke-deployment.py
 # Focused completion-boundary smoke (small synthetic DB; reuses local images):
 uv run --locked --extra web python scripts/smoke-deployment.py --publication-completion-only
@@ -238,7 +356,7 @@ tests; local smoke does not claim hosted CI/publication or production acceptance
 - **Approval needed:** owner-controlled main merge, privileged installation,
   baseline verification and enabling the timer; none performed here.
 - **Residual risk:** trusted root/registry/repository ownership remains essential.
-  Main merges approve application behavior and the schema-6 contract; metadata and
+  Main merges approve application behavior and the declared schema contract; metadata and
   labels do not prove arbitrary future code safe. Manual writers must respect the
   lock. Port isolation protects the published backend; trusted host/Docker access
   can still reach container networks or volumes directly. Free space is not reserved.

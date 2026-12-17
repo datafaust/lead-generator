@@ -19,6 +19,7 @@ import uuid
 
 REPOSITORY = 'ghcr.io/datafaust/lead-generator'
 CONTRACT = 'schema6-v1'
+SCHEMA_CONTRACTS = {'schema6-v1': 6, 'schema7-v1': 7}
 CONTRACT_LABEL = 'com.queenstechbros.lead-generator.state-contract'
 MAINTENANCE_LABEL = 'com.queenstechbros.lead-generator.maintenance'
 BASELINE_REVISION = '1bebc49c89f80df236061e29885822af8933659c'
@@ -30,7 +31,7 @@ TERMINAL = {'succeeded', 'rolled_back', 'aborted'}
 # Output is a fixed JSON protocol. No exception text or HTTP body is emitted.
 READINESS_PROBE = r'''
 import json, socket, sqlite3, sys, time, urllib.error, urllib.request, urllib.parse
-revision, integrity, budget, http_timeout = sys.argv[1:]
+revision, integrity, budget, http_timeout, expected_schema = sys.argv[1:]
 end = time.monotonic() + float(budget)
 checks = []
 def remaining():
@@ -87,7 +88,7 @@ def connect():
     db = sqlite3.connect('file:/app/data/nonprofits.db?mode=ro', uri=True, timeout=min(5, remaining()))
     db.set_progress_handler(lambda: int(time.monotonic() >= end), 10000)
 check('readiness.database', connect)
-def schema(): assert db.execute('PRAGMA user_version').fetchone()[0] == 6
+def schema(): assert db.execute('PRAGMA user_version').fetchone()[0] == int(expected_schema)
 check('readiness.schema', schema)
 if integrity == 'True':
     def validate(): assert db.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
@@ -109,6 +110,24 @@ for path, label in routes:
             return r.status
     check('readiness.route', request, label)
 print(json.dumps(checks), flush=True)
+'''
+
+
+REHEARSAL_PROBE = r'''import sqlite3,sys
+with sqlite3.connect('file:/tmp/input.sqlite3?mode=ro',uri=True) as s:
+    assert s.execute('PRAGMA user_version').fetchone()[0] == int(sys.argv[1])
+    before=s.execute('SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name').fetchall()
+    with sqlite3.connect('/tmp/rehearsal.sqlite3') as d: s.backup(d)
+import subprocess
+subprocess.run(['nonprofit-leadgen', '--db', '/tmp/rehearsal.sqlite3', 'migrate'], check=True)
+from nonprofit_leadgen.wsgi import application
+application()
+with sqlite3.connect('/tmp/rehearsal.sqlite3') as d:
+    assert d.execute('PRAGMA user_version').fetchone()[0] == int(sys.argv[2])
+    if sys.argv[1] == sys.argv[2]:
+        assert d.execute('SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name').fetchall() == before
+    assert d.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
+    assert not d.execute('PRAGMA foreign_key_check').fetchall()
 '''
 
 
@@ -173,6 +192,13 @@ def identity(image, revision):
         raise Failure('invalid_revision', 2)
 
 
+def image_schema(labels):
+    schema = SCHEMA_CONTRACTS.get(labels.get(CONTRACT_LABEL))
+    if schema is None:
+        raise Failure('unestablished_state_compatibility', 2)
+    return schema
+
+
 def compatible(image, revision, labels, *, candidate=False):
     identity(image, revision)
     if labels.get('org.opencontainers.image.source') != 'https://github.com/datafaust/lead-generator':
@@ -181,7 +207,8 @@ def compatible(image, revision, labels, *, candidate=False):
         raise Failure('image_revision_mismatch', 2)
     if not candidate and revision == BASELINE_REVISION and labels.get(CONTRACT_LABEL) == CONTRACT:
         return
-    if labels.get(CONTRACT_LABEL) != CONTRACT or labels.get(MAINTENANCE_LABEL) != '1':
+    image_schema(labels)
+    if labels.get(MAINTENANCE_LABEL) != '1':
         raise Failure('unestablished_state_compatibility', 2)
 
 
@@ -208,13 +235,13 @@ def sync_directory(path):
         os.close(fd)
 
 
-def verify_backup(path):
+def verify_backup(path, expected_schema=6):
     with sqlite3.connect(path.as_uri() + '?mode=ro', uri=True) as db:
         if db.execute('PRAGMA integrity_check').fetchall() != [('ok',)]:
             raise Failure('backup_integrity_failed')
         if db.execute('PRAGMA foreign_key_check').fetchall():
             raise Failure('backup_foreign_keys_failed')
-        if db.execute('PRAGMA user_version').fetchone()[0] != 6:
+        if db.execute('PRAGMA user_version').fetchone()[0] != expected_schema:
             raise Failure('backup_schema_unsupported')
     digest = hashlib.sha256()
     with path.open('rb') as stream:
@@ -406,6 +433,35 @@ class Docker:
             raise Failure('preflight_failed', 4, stage='preflight.' + stage,
                           error_category=category) from None
 
+    def automatic_schema_upgrades(self):
+        path = self.state / 'schema-upgrades.env'
+        if not path.exists() and not path.is_symlink():
+            return False
+        protected(path)
+        value = path.read_text()
+        if value not in {'ALLOW_AUTOMATIC_SCHEMA_UPGRADES=true\n',
+                         'ALLOW_AUTOMATIC_SCHEMA_UPGRADES=false\n'}:
+            raise Failure('invalid_schema_upgrade_configuration', 2)
+        return value == 'ALLOW_AUTOMATIC_SCHEMA_UPGRADES=true\n'
+
+    def database_schema(self, image):
+        # Reuse the network-disabled read-only helper. Never start an application
+        # against current data until its schema compatibility is established.
+        self.start_backup_helper(image)
+        try:
+            return int(self.docker('exec', self.guard, 'python', '-c',
+                "import sqlite3; "
+                "db=sqlite3.connect('file:/app/data/nonprofits.db?mode=ro',uri=True); "
+                "print(db.execute('PRAGMA user_version').fetchone()[0])").stdout)
+        finally:
+            self.remove_backup_helper()
+
+    def migrate(self):
+        # Only called after backup/rehearsal, with web stopped and ports absent.
+        self.compose('run', '--rm', '-T', '--no-deps', '--pull', 'never',
+                     '--name', self.trial, '--entrypoint', 'nonprofit-leadgen', 'web',
+                     '--db', DATABASE, 'migrate', timeout=180)
+
     def selected(self):
         lines = (self.state / 'release.env').read_text().splitlines()
         expected = [f'LEAD_GENERATOR_CONFIG_DIR={self.root}/config', 'LEAD_GENERATOR_PORT=5055']
@@ -469,7 +525,7 @@ class Docker:
         if self.inspect(container)['State']['Running']:
             raise Failure('web_not_quiescent')
 
-    def backup(self, destination):
+    def backup(self, destination, *, expected_schema=6):
         self.docker('exec', self.guard, 'nonprofit-leadgen', '--db', DATABASE,
                     'backup', '--output', '/tmp/backup.sqlite3', timeout=180)
         # Docker's archive/cp API does not reliably expose tmpfs contents. Stream
@@ -488,7 +544,7 @@ class Docker:
             os.fsync(stream.fileno())
         sync_directory(destination.parent)
         try:
-            return verify_backup(destination)
+            return verify_backup(destination, expected_schema)
         except sqlite3.Error:
             raise Failure('backup_verification_failed') from None
 
@@ -524,7 +580,7 @@ print(max(size, os.path.getsize('/app/data/nonprofits.db')) + (os.path.getsize('
         work.mkdir(mode=0o700)
         os.chown(work, 10001, 10001)
 
-    def rehearse(self, image, backup):
+    def rehearse(self, image, backup, *, source_schema=6, target_schema=6):
         # Disk-backed scratch avoids both tmpfs size and memory ceilings. Recheck
         # after backup in case the database grew or host free space changed.
         self.require_capacity(backup.stat().st_size, copies=5)
@@ -548,21 +604,7 @@ print(max(size, os.path.getsize('/app/data/nonprofits.db')) + (os.path.getsize('
                     env={'PATH': '/usr/bin:/bin', 'HOME': '/root', 'LANG': 'C.UTF-8'})
                 if result.returncode:
                     raise Failure('rehearsal_copy_failed')
-            code = '''import sqlite3
-with sqlite3.connect('file:/tmp/input.sqlite3?mode=ro',uri=True) as s:
-    before=s.execute('SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name').fetchall()
-    with sqlite3.connect('/tmp/rehearsal.sqlite3') as d: s.backup(d)
-import subprocess
-subprocess.run(['nonprofit-leadgen', '--db', '/tmp/rehearsal.sqlite3', 'migrate'], check=True)
-from nonprofit_leadgen.wsgi import application
-application()
-with sqlite3.connect('/tmp/rehearsal.sqlite3') as d:
-    assert d.execute('PRAGMA user_version').fetchone()[0] == 6
-    assert d.execute('SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name').fetchall() == before
-    assert d.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
-    assert not d.execute('PRAGMA foreign_key_check').fetchall()
-'''
-            self.docker('exec', self.rehearsal, 'python', '-c', code, timeout=180)
+            self.docker('exec', self.rehearsal, 'python', '-c', REHEARSAL_PROBE, source_schema, target_schema, timeout=180)
         except (Failure, subprocess.TimeoutExpired):
             raise Failure('candidate_initialization_or_schema_rejected', 2) from None
         finally:
@@ -604,7 +646,7 @@ with sqlite3.connect('/tmp/rehearsal.sqlite3') as d:
             raise Failure('container_health_timeout', stage='readiness.startup', error_category='health_timeout')
         remaining = max(0.001, self._readiness_deadline - time.monotonic() - 0.25)
         result = self.docker('exec', container, 'python', '-c', READINESS_PROBE,
-                             revision, str(integrity), str(remaining), '15', check=False,
+                             revision, str(integrity), str(remaining), '15', str(image_schema(self.metadata(image))), check=False,
                              timeout=remaining + 0.25)
         checks = probe_diagnostics(result.stdout)
         if not checks:
@@ -640,6 +682,9 @@ with sqlite3.connect('/tmp/rehearsal.sqlite3') as d:
         override = self.root / 'compose.override.yaml'
         if override.exists() or override.is_symlink():
             files.append(override)
+        flag = self.state / 'schema-upgrades.env'
+        if flag.exists() or flag.is_symlink():
+            files.append(flag)
         return [*files, *sorted(path for path in (self.root / 'config').rglob('*')
                                if path.is_file() or path.is_symlink())]
 
@@ -783,8 +828,17 @@ class Engine:
         if (previous and (previous['phase'] not in TERMINAL or previous.get('publication_pending'))) or self.b.gate.exists():
             raise Failure('interrupted_transaction_requires_recovery', 4)
         old_image, old_revision = self.b.current()
-        compatible(old_image, old_revision, self.b.metadata(old_image))
-        compatible(image, revision, self.b.metadata(image, pull=True), candidate=True)
+        old_labels = self.b.metadata(old_image)
+        labels = self.b.metadata(image, pull=True)
+        compatible(old_image, old_revision, old_labels)
+        compatible(image, revision, labels, candidate=True)
+        source_schema, target_schema = image_schema(old_labels), image_schema(labels)
+        upgrade = source_schema != target_schema
+        if target_schema < source_schema:
+            raise Failure('schema_downgrade_unsupported', 2)
+        allow_upgrades = self.b.automatic_schema_upgrades()
+        if upgrade and not allow_upgrades:
+            raise Failure('automatic_schema_upgrades_disabled', 2)
         self.b.capacity()
         transaction = uuid.uuid4().hex
         directory = self.b.state / 'transactions' / transaction
@@ -793,7 +847,7 @@ class Engine:
         sync_directory(self.b.state)
         journal = dict(id=transaction, image=image, revision=revision, old_image=old_image,
                        old_revision=old_revision, touched=False,
-                       quiesced=False,
+                       quiesced=False, source_schema=source_schema, target_schema=target_schema,
                        directory=str(directory), configuration=self.b.snapshot(directory))
         self.save(journal, 'prepared')
         try:
@@ -806,13 +860,18 @@ class Engine:
             self.b.start_backup_helper(old_image)
             self.save(journal, 'backing_up')
             backup = directory / 'database.sqlite3'
-            journal['backup_sha256'] = self.b.backup(backup)
+            journal['backup_sha256'] = self.b.backup(backup, expected_schema=source_schema)
             self.b.remove_backup_helper()
             self.save(journal, 'rehearsing')
-            self.b.rehearse(image, backup)
+            self.b.rehearse(image, backup, source_schema=source_schema, target_schema=target_schema)
             journal['touched'] = True
             self.save(journal, 'candidate_starting')
             self.b.select(image)
+            if upgrade:
+                self.save(journal, 'migrating')
+                self.b.migrate()
+                if self.b.database_schema(image) != target_schema:
+                    raise Failure('migration_schema_mismatch')
             self.b.trial_start()
             journal.setdefault('readiness', {})['candidate_trial'] = self.b.readiness(self.b.trial, image, revision)
             self.b.remove(self.b.trial)
@@ -866,6 +925,9 @@ class Engine:
                 return result, code or 3
             self.b.stop_web(allow_absent=True)
             self.save(journal, 'rolling_back')
+            old_schema = image_schema(self.b.metadata(journal['old_image']))
+            if self.b.database_schema(journal['old_image']) != old_schema:
+                raise Failure('current_database_incompatible_with_previous_image', 4)
             self.b.select(journal['old_image'])
             self.b.remove_backup_helper()
             # Startup and integrity against CURRENT data establish that returning
