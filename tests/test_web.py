@@ -41,6 +41,31 @@ def test_shared_brand_and_title(app):
         assert b"Nonprofit Leadgen" not in response.data
 
 
+@pytest.mark.parametrize('revision', ['1234567890abcdef1234567890abcdef12345678', None, '', '   ', 'unknown', 'local-review'])
+def test_shared_footer_revision(app, monkeypatch, revision):
+    if revision is None:
+        monkeypatch.delenv('LEAD_GENERATOR_REVISION', raising=False)
+    else:
+        monkeypatch.setenv('LEAD_GENERATOR_REVISION', revision)
+    client = create_app(app.config['TEST_DB_PATH']).test_client()
+    expected = (revision or '').strip() or 'unknown'
+    assert client.get('/healthz').json['revision'] == expected
+    for path in ('/', '/leads/lead-0', '/imports', '/research'):
+        response = client.get(path)
+        assert response.status_code == 200
+        footer = response.data.split(b'<footer', 1)[1].split(b'</footer>', 1)[0]
+        assert b'Source-reported contact details require verification before use.' in footer
+        assert f'Revision: <code>{expected}</code>'.encode() in footer
+
+
+def test_footer_revision_is_escaped(app, monkeypatch):
+    monkeypatch.setenv('LEAD_GENERATOR_REVISION', '<script>alert(1)</script>')
+    client = create_app(app.config['TEST_DB_PATH']).test_client()
+    response = client.get('/')
+    assert b'Revision: <code>&lt;script&gt;alert(1)&lt;/script&gt;</code>' in response.data
+    assert b'<script>alert(1)</script>' not in response.data
+
+
 def test_list_pagination_search_and_borough(app):
     client = app.test_client()
     first = client.get("/")

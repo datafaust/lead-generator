@@ -15,7 +15,10 @@
     </div>
   </header>
   <main class="wrap">{% block content %}{% endblock %}</main>
-  <footer class="wrap site-footer">Source-reported contact details require verification before use.</footer>
+  <footer class="wrap site-footer">
+    Source-reported contact details require verification before use.
+    <div>Revision: <code>{{ config.RELEASE_REVISION }}</code></div>
+  </footer>
 {% block scripts %}{% endblock %}
 </body>
 </html>
