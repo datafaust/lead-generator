@@ -96,6 +96,7 @@ def create_app(db_path="data/nonprofits.db", *, review_directory=None):
     connect(path).close()
     app = Flask(__name__)
     app.config["LEAD_DB_PATH"] = path
+    app.config["RELEASE_REVISION"] = os.environ.get('LEAD_GENERATOR_REVISION', '').strip() or 'unknown'
     app.jinja_env.filters["website_href"] = _website_href
     app.config["TRUSTED_HOSTS"] = allowed_hosts()
     app.config["OLLAMA_ENABLED"] = ollama_enabled()
@@ -105,7 +106,7 @@ def create_app(db_path="data/nonprofits.db", *, review_directory=None):
     @app.get('/healthz')
     def health():
         return dict(status='ok', version=package_version('nonprofit-ai-leadgen'),
-                    revision=os.environ.get('LEAD_GENERATOR_REVISION', 'unknown'))
+                    revision=app.config["RELEASE_REVISION"])
 
     @app.get('/readyz')
     def readiness():
