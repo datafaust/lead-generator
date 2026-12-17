@@ -41,14 +41,14 @@ with tempfile.TemporaryDirectory(dir='/app/data', prefix='startup-rejections-') 
         elif failure == 'unrelated':
             with sqlite3.connect(path) as db:
                 db.execute('CREATE TABLE unrelated(value TEXT)')
-                db.execute('PRAGMA user_version=6')
+                db.execute('PRAGMA user_version=7')
         elif failure != 'missing':
             connect(path).close()
             with sqlite3.connect(path) as db:
                 if failure == 'missing_table':
                     db.execute('DROP TABLE research_runs')
                 else:
-                    db.execute('PRAGMA user_version=' + ('2' if failure == 'older' else '7'))
+                    db.execute('PRAGMA user_version=' + ('2' if failure == 'older' else '8'))
         def snapshot():
             return {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in root.iterdir()}
         before = snapshot()
@@ -136,13 +136,13 @@ import sqlite3
 import urllib.request
 from pathlib import Path
 with sqlite3.connect('/app/data/nonprofits.db') as db:
-    assert db.execute('PRAGMA user_version').fetchone()[0] == 6
+    assert db.execute('PRAGMA user_version').fetchone()[0] == 7
     assert db.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
     assert not db.execute('PRAGMA foreign_key_check').fetchall()
     assert db.execute('SELECT count(*) FROM organizations').fetchone()[0] == 1
     assert db.execute('SELECT count(*) FROM email_contacts').fetchone()[0] == 1
 with urllib.request.urlopen('http://127.0.0.1:5055/readyz', timeout=5) as response:
-    assert json.load(response) == {'status': 'ready', 'schema': 6}
+    assert json.load(response) == {'status': 'ready', 'schema': 7}
 # Readiness notices a missing database; liveness stays independent, no empty DB created.
 p = Path('/app/data/nonprofits.db')
 p.rename(p.with_suffix('.held'))
