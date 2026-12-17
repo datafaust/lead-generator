@@ -356,7 +356,7 @@ def test_migration_additive_transactional_backup_restore(tmp_path,monkeypatch):
         with pytest.raises(ValueError): migrations.migrate(db)
     assert migrations.version(db)==4
     assert db.execute("SELECT 1 FROM sqlite_master WHERE name='research_runs'").fetchone() is None
-    assert migrations.migrate(db)==6
+    assert migrations.migrate(db)==7
     assert [tuple(r) for r in db.execute('SELECT * FROM organizations')]==before
     with migrations.read_only(backup) as restored:
         assert migrations.version(restored)==4

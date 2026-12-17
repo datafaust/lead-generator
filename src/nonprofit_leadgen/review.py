@@ -25,7 +25,7 @@ STATES = ('missing', 'rejected', 'pending-review', 'approved', 'deferred')
 def initialize(db):
     """Evaluation-only extension; never part of operational migrations."""
     db.executescript('''
-        CREATE TABLE prospect_reviews (
+        CREATE TABLE workspace_prospect_reviews (
             run_id INTEGER PRIMARY KEY, organization_id TEXT NOT NULL,
             payload_json TEXT NOT NULL, payload_sha256 TEXT NOT NULL,
             draft_id INTEGER REFERENCES outreach_drafts(draft_id),
@@ -37,6 +37,13 @@ def initialize(db):
             event_id INTEGER PRIMARY KEY, run_id INTEGER NOT NULL,
             recorded_at TEXT NOT NULL, action TEXT NOT NULL, details_json TEXT NOT NULL);
     ''')
+
+
+def review_table(db):
+    """Support schema-6 workspaces until their explicit migration."""
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_prospect_reviews'").fetchone():
+        return 'workspace_prospect_reviews'
+    return 'prospect_reviews'
 
 
 def add_prospect(db, run, payload, *, commit=True):
@@ -52,7 +59,7 @@ def add_prospect(db, run, payload, *, commit=True):
             'short', original.get('metrics', {}).get('actual_model', 'retained'),
             dict(subject=answer['subject'], body=answer['body'],
                  personalization_basis='Retained evidence; human review required.', warnings=payload['restrictions']), commit=commit)
-    db.execute('''INSERT INTO prospect_reviews
+    db.execute(f'''INSERT INTO {review_table(db)}
         (run_id,organization_id,payload_json,payload_sha256,draft_id,draft_status,contact_status)
         VALUES (?,?,?,?,?,?,?)''', (run, payload['organization_id'], json.dumps(payload), digest(payload),
         draft_id, status, 'pending-review' if approvable_contacts(payload) else 'missing'))
@@ -70,7 +77,7 @@ def approvable_contacts(payload):
 
 
 def get_review(db, run):
-    row = db.execute('SELECT * FROM prospect_reviews WHERE run_id=?', (run,)).fetchone()
+    row = db.execute(f'SELECT * FROM {review_table(db)} WHERE run_id=?', (run,)).fetchone()
     if row is None:
         raise LookupError('review_not_found')
     row = dict(row)
@@ -177,7 +184,7 @@ def apply(db, run, form, manifest):
             row['prospect_status'] = {'reject': 'rejected', 'defer': 'deferred', 'resume': 'pending-review'}[action]
             if row['draft_status'] == 'approved':
                 row['draft_status'] = 'pending-review'
-        db.execute('''UPDATE prospect_reviews SET contact_id=?,contact_status=?,draft_status=?,
+        db.execute(f'''UPDATE {review_table(db)} SET contact_id=?,contact_status=?,draft_status=?,
             prospect_status=?,revision=revision+1 WHERE run_id=?''',
             (row['contact_id'], row['contact_status'], row['draft_status'], row['prospect_status'], run))
         db.execute('INSERT INTO prospect_review_events(run_id,recorded_at,action,details_json) VALUES(?,?,?,?)',
@@ -223,7 +230,7 @@ def register(app, directory):
         if status not in ('', *STATES):
             abort(400)
         with closing(read_only(database)) as db:
-            rows = [get_review(db, r[0]) for r in db.execute('SELECT run_id FROM prospect_reviews ORDER BY run_id')]
+            rows = [get_review(db, r[0]) for r in db.execute(f'SELECT run_id FROM {review_table(db)} ORDER BY run_id')]
         rows = [r for r in rows if not status or status in (r['prospect_status'], r['contact_status'], r['draft_status'])]
         return render_template('review_queue.html', rows=rows, states=STATES, selected=status)
 

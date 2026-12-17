@@ -51,8 +51,8 @@ def test_migration_preserves_legacy_and_requires_explicit_upgrade(tmp_path):
     with pytest.raises(ValueError,match='Explicit migration'):
         connect(path)
     before={t:[tuple(r) for r in db.execute(f'SELECT * FROM {t}')] for t in ('source_records','website_emails','email_contacts')}
-    assert migrations.migrate(db)==6
-    assert migrations.migrate(db)==6
+    assert migrations.migrate(db)==7
+    assert migrations.migrate(db)==7
     org=db.execute('SELECT * FROM organizations').fetchone()
     assert org['organization_id']=='old' and org['lead_qualification_status']=='reviewed'
     assert org['match_key']==identity_key('Example Aid','1 Main St','11101')
@@ -288,7 +288,7 @@ def test_shared_email_conflicting_addresses_do_not_merge(tmp_path):
 def test_fresh_empty_file_migration_and_future_version(tmp_path):
     path=tmp_path/'empty.db'; path.touch()
     with connect(path) as db:
-        assert migrations.version(db)==6 and count(db,'campaigns')==5
+        assert migrations.version(db)==7 and count(db,'campaigns')==5
     with sqlite3.connect(path) as db:
         db.execute('PRAGMA user_version=99')
         with pytest.raises(ValueError,match='newer'):

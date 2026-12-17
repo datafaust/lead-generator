@@ -144,7 +144,7 @@ def test_systemic_hold_blocks_approvals_but_allows_rejection(workspace, monkeypa
 def test_tampered_payload_fails_closed(workspace):
     _, path, _ = workspace
     with closing(connect(path)) as db:
-        db.execute("UPDATE prospect_reviews SET payload_json='{}' WHERE run_id=1")
+        db.execute("UPDATE workspace_prospect_reviews SET payload_json='{}' WHERE run_id=1")
         db.commit()
         with pytest.raises(ValueError, match='evidence_changed'):
             review.get_review(db, 1)

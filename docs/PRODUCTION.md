@@ -177,3 +177,21 @@ review; this change does not rewrite their manifests or financial bindings.
   and automated tests do not guarantee security. No live quality, conversion,
   Tailscale/server or hosted publishing claim is made. No full image vulnerability
   scan is included; review before sensitive installation.
+
+### Schema 7 preparation and review foundation
+
+Schema 7 adds empty `preparation_runs` and `prospect_reviews` tables. It does not
+start preparation or change approval workflows. Startup and ordinary database opens
+reject an older schema; they do not migrate it. After separate operational approval,
+the owner must stop all writers, take and verify a fresh backup, rehearse the explicit
+`nonprofit-leadgen --db PATH migrate` command on an isolated restore, check integrity,
+foreign keys and retained data, then migrate the operational database and restart.
+Use a new backup filename and retain the prior image and backup for rollback.
+Existing M7/M8 review databases also need an explicit backup and migration before
+use with this version; migration preserves their frozen reviews and events.
+
+The LG4 automatic deployment engine is pinned to the `schema6-v1` contract and
+requires schema 6 in its readiness, rehearsal and baseline checks. It rejects this
+schema-changing release. An owner must separately update and validate the deployment
+contract and migration procedure before enabling automatic deployment of schema 7;
+merging this change alone does not perform that work.

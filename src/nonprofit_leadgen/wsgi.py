@@ -15,7 +15,7 @@ REQUIRED_TABLES = frozenset({
     'campaign_memberships', 'contacts', 'contact_observations', 'lead_observations',
     'import_issues', 'import_runs', 'ranking_configurations', 'geo_data_releases',
     'acs_zcta_economics', 'zbp_zip_economics', 'zbp_zip_industries',
-    'research_authorizations', 'research_runs',
+    'research_authorizations', 'research_runs', 'preparation_runs', 'prospect_reviews',
 })
 
 

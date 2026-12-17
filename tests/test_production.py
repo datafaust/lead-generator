@@ -42,7 +42,7 @@ def test_wsgi_without_inference_and_fail_closed_configuration(tmp_path, monkeypa
     monkeypatch.setattr('nonprofit_leadgen.web.list_installed_models', lambda: pytest.fail('Ollama contacted'))
     web = application()
     assert not web.config['OLLAMA_ENABLED']
-    assert web.test_client().get('/readyz').json == dict(status='ready', schema=6)
+    assert web.test_client().get('/readyz').json == dict(status='ready', schema=7)
     monkeypatch.setenv('LEAD_GENERATOR_OLLAMA_ENABLED', 'maybe')
     with pytest.raises(ValueError):
         application()
@@ -79,7 +79,7 @@ def test_wsgi_rejects_invalid_state_before_application_helpers(tmp_path, monkeyp
         connect(path).close()
         with sqlite3.connect(path) as db:
             if failure in ('older_schema', 'newer_schema'):
-                db.execute('PRAGMA user_version=' + ('2' if failure == 'older_schema' else '7'))
+                db.execute('PRAGMA user_version=' + ('2' if failure == 'older_schema' else '8'))
             elif failure == 'corrupt_page':
                 page = db.execute("SELECT rootpage FROM sqlite_master WHERE name='organizations'").fetchone()[0]
                 page_size = db.execute('PRAGMA page_size').fetchone()[0]
@@ -129,7 +129,7 @@ def test_readiness_fails_without_leaking_or_creating_database(app, failure):
         path.write_bytes(b'not a database')
     else:
         with sqlite3.connect(path) as db:
-            db.execute('PRAGMA user_version=7' if failure == 'schema' else 'DROP TABLE research_runs')
+            db.execute('PRAGMA user_version=8' if failure == 'schema' else 'DROP TABLE research_runs')
     client = app.test_client()
     assert client.get('/healthz').status_code == 200
     response = client.get('/readyz')
