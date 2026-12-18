@@ -8,6 +8,34 @@ from .synthetic_reviews import VERSION, WARNING
 
 STATES = ('pending-review', 'approved', 'rejected', 'deferred')
 
+START_FAILURES = {
+    'missing_or_invalid_openrouter_key': 'Ask the operator to check OPENROUTER_API_KEY in the application environment; never share the key.',
+    'invalid_preparation_settings': 'Ask the operator to check the configured research model, provider and search/fetch settings.',
+    'invalid_production_budget': 'Preparation requires no retries, at most $0.25 per research request and $0.50 total.',
+    'preparation_changed_reload_before_starting': 'Reload /reviews and inspect the latest attempt before intentionally starting another.',
+    'prospect_not_eligible': 'Reload /reviews and check this prospect\'s current eligibility and holds in the selected campaign.',
+    'organization not in campaign': 'Reload /reviews and select a prospect in the chosen campaign.',
+    'unresolved_preparation_requires_recovery': 'Open the running or interrupted attempt in /reviews. Wait for active work; for a stopped attempt, inspect its error and use Reconcile and close stopped attempt. Unknown charges must remain blocked.',
+    'preparation_accounting_hold': 'Retained accounting could not reconcile. Ask the operator to inspect research charges, billing journals and any bound experiment scope through existing recovery. Do not delete history or retry spending.',
+    'preparation_busy': 'Another preparation or recovery holds the lock. Wait, then reload /reviews to inspect progress before starting again.',
+    'preparation_storage_unavailable': 'Ask the operator to check application access to the database and preparation directory, including permissions and available disk space.',
+    'invalid_preparation_request': 'Reload /reviews and use its current preparation form.',
+    'preparation_start_failed': 'The start could not be validated. Reload /reviews to check for a saved attempt; share this code and the deployed revision with the operator for diagnosis.',
+}
+
+
+def start_failure(exc):
+    """Only fixed diagnostics may reach the page or ordinary application logs."""
+    if isinstance(exc, BlockingIOError):
+        code = 'preparation_busy'
+    elif isinstance(exc, OSError):
+        code = 'preparation_storage_unavailable'
+    else:
+        code = str(exc)
+        if code not in START_FAILURES:
+            code = 'preparation_start_failed'
+    return code, START_FAILURES[code]
+
 
 def object_json(value):
     """Optional or malformed retained payloads must not break record inspection."""
@@ -119,11 +147,17 @@ def register(app):
     @app.post('/reviews/prepare')
     def prepare_prospect():
         try:
+            expected_attempt = int(request.form.get('expected_attempt', '-1'))
+        except ValueError:
+            return 'Preparation not started [invalid_preparation_request]. ' + START_FAILURES['invalid_preparation_request'], 409
+        try:
             rid = preparation.execute(app.config['LEAD_DB_PATH'], request.form.get('organization_id', ''),
-                request.form.get('campaign', ''), expected_attempt=int(request.form.get('expected_attempt', '-1')),
+                request.form.get('campaign', ''), expected_attempt=expected_attempt,
                 **app.config.get('PREPARATION_DEPENDENCIES', {}))
-        except (ValueError, OSError, TypeError):
-            return 'Preparation not started. Reload; check eligibility, prior attempts and accounting holds.', 409
+        except (ValueError, OSError, TypeError) as exc:
+            code, message = start_failure(exc)
+            app.logger.warning('Preparation start refused: %s', code)
+            return f'Preparation not started [{code}]. {message}', 409
         return redirect(url_for('persistent_prospect_review', review_id=rid), code=303)
 
     @app.post('/reviews/<int:review_id>')
