@@ -85,7 +85,9 @@ def test_explicit_subsequent_attempt_reuses_research_and_retains_all_results(pro
     app, path, ids, backend, transport = production
     assert start(app, ids[0]).status_code == 303
     before = packet(path)[1]['payload']
-    assert start(app, ids[0]).status_code == 409  # stale POST is not another paid attempt
+    response = start(app, ids[0])  # stale POST is not another paid attempt
+    assert response.status_code == 409
+    assert b'preparation_changed_reload_before_starting' in response.data
     assert start(app, ids[0], 1).status_code == 303
     assert backend.research.call_count == 1
     assert packet(path)[1]['payload'] == before
@@ -143,13 +145,47 @@ def test_origin_csrf_eligibility_and_lock(production):
     app, path, ids, backend, _ = production
     client = app.test_client()
     assert client.post('/reviews/prepare', data={}).status_code == 403
-    assert start(app, 'foreign').status_code == 409
+    response = start(app, 'foreign')
+    assert response.status_code == 409 and b'organization not in campaign' in response.data
     directory = path.parent / (path.name + '.preparation')
     directory.mkdir(exist_ok=True)
     with open(directory / 'lock', 'a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        assert start(app, ids[0]).status_code == 409
+        response = start(app, ids[0])
+        assert response.status_code == 409 and b'preparation_busy' in response.data
     backend.research.assert_not_called()
+
+
+def test_invalid_settings_and_request_do_not_dispatch(production):
+    app, path, ids, backend, transport = production
+    app.config['PREPARATION_DEPENDENCIES']['research_settings'] = replace(SETTINGS, model='invalid')
+    response = start(app, ids[0])
+    assert response.status_code == 409 and b'invalid_preparation_settings' in response.data
+    response = start(app, ids[0], latest='not-an-integer')
+    assert response.status_code == 409 and b'invalid_preparation_request' in response.data
+    backend.research.assert_not_called()
+    assert not transport.posts
+    with closing(connect(path)) as db:
+        assert not db.execute('SELECT 1 FROM preparation_runs').fetchone()
+
+
+@pytest.mark.parametrize('error,code', [
+    (ValueError, 'preparation_start_failed'),
+    (TypeError, 'preparation_start_failed'),
+    (PermissionError, 'preparation_storage_unavailable'),
+])
+def test_start_diagnostics_never_expose_exception_content(production, monkeypatch, caplog, error, code):
+    app, _, ids, backend, transport = production
+    secret = '<script>private-key-and-local-path</script>'
+    def fail(*args, **kwargs):
+        raise error(secret)
+    monkeypatch.setattr(p, 'execute', fail)
+    response = start(app, ids[0])
+    assert response.status_code == 409 and code.encode() in response.data
+    assert code in caplog.text
+    assert secret not in response.get_data(as_text=True) + caplog.text
+    backend.research.assert_not_called()
+    assert not transport.posts
 
 
 def test_budget_failure_is_retained_and_allows_intentional_attempt(production):
@@ -194,7 +230,10 @@ def test_unknown_charge_cannot_be_cleared_by_recovery(production):
 def test_missing_credentials_never_create_a_preparation_intent(production, monkeypatch):
     app, path, ids, backend, _ = production
     monkeypatch.delenv('OPENROUTER_API_KEY')
-    assert start(app, ids[0]).status_code == 409
+    response = start(app, ids[0])
+    assert response.status_code == 409
+    assert b'missing_or_invalid_openrouter_key' in response.data
+    assert b'OPENROUTER_API_KEY' in response.data
     backend.research.assert_not_called()
     with closing(connect(path)) as db:
         assert not db.execute('SELECT 1 FROM preparation_runs').fetchone()
@@ -210,7 +249,9 @@ def test_removed_or_changed_billing_history_cannot_restart_spending(production):
         f.unlink()
     for f in directory.glob('*-reserved.json'):
         f.unlink()
-    assert start(app, ids[1]).status_code == 409
+    response = start(app, ids[1])
+    assert response.status_code == 409
+    assert b'preparation_accounting_hold' in response.data
     assert backend.research.call_count == 1
 
 
@@ -307,7 +348,10 @@ def test_legacy_preflight_hold_recovery_rechecks_accounting_and_reuses_research(
         assert not list(journal.glob('*-reserved.json'))
         assert not list(journal.glob('*-settled.json'))
         assert p.reconcile(db) == .03
-    assert start(app, ids[1]).status_code == 409
+    response = start(app, ids[1])
+    assert response.status_code == 409
+    assert b'unresolved_preparation_requires_recovery' in response.data
+    assert b'Reconcile and close stopped attempt' in response.data
     assert reconcile_action(app, revision=1).status_code == 409  # Stale review is never recovery.
     assert reconcile_action(app).status_code == 303
     assert saved['stages'] == packet(path)[1]['stages']

@@ -78,7 +78,10 @@ def execute(database, oid, campaign, *, expected_attempt=0, research_settings=No
     The lock covers both database intents and the existing append-only journals.
     """
     database = Path(database).resolve()
-    config = (research_settings or settings()).validate()
+    try:
+        config = (research_settings or settings()).validate()
+    except ValueError:
+        raise ValueError('invalid_preparation_settings') from None
     if not re.fullmatch(r'[A-Za-z0-9_.-]{12,512}', os.environ.get('OPENROUTER_API_KEY', '')):
         raise ValueError('missing_or_invalid_openrouter_key')
     if config.retries or config.batch_budget > .50 or config.request_budget > .25:
@@ -96,7 +99,10 @@ def execute(database, oid, campaign, *, expected_attempt=0, research_settings=No
                 raise ValueError('prospect_not_eligible')
             if any(r['status'] in ('running', 'interrupted') for r in records(db)):
                 raise ValueError('unresolved_preparation_requires_recovery')
-            before = reconcile(db)
+            try:
+                before = reconcile(db)
+            except (ValueError, OSError, TypeError):
+                raise ValueError('preparation_accounting_hold') from None
             member = db.execute('SELECT profile_version FROM campaign_memberships WHERE organization_id=? AND campaign_id=?', (oid, campaign)).fetchone()
             # Publish intent and a reviewable packet before any external operation.
             with db:

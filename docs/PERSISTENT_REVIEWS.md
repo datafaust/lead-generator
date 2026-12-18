@@ -32,6 +32,24 @@ attempts. A later attempt requires a fresh explicit start, reuses applicable
 completed research and retains every earlier packet. No batch scheduler or
 separate queue is introduced.
 
+Starts use `POST /reviews/prepare` (plural); `/review` is the separate isolated
+workspace interface. A refused start returns HTTP 409 with a fixed diagnostic code
+and next step. Missing credentials/settings, stale forms, ineligible prospects,
+concurrent work, unavailable storage and retained accounting holds have distinct
+messages. Ordinary logs contain only the fixed code, never raw exception text,
+credentials or filesystem paths. Inspect `/reviews` before trying again.
+
+The generic error reported in issue #30 alone does not establish the deployed
+cause. Offline reproduction confirms that the legacy preflight interruption can
+block a new start until the existing **Reconcile and close stopped attempt** action
+succeeds; completed research is then reused. This is a possible cause, not a
+verified diagnosis of the current installation. If it persists, provide the
+deployed revision, exact request route/status, fixed diagnostic code, and the
+relevant preparation/review IDs, status and stage/error code. Do not share keys,
+raw provider responses, private evidence, database dumps or billing file contents.
+An accounting refusal requires inspection through existing recovery, not deletion
+of records or automatic release of reservations.
+
 ## Persistence and review
 
 Schema 7 remains unchanged. `preparation_runs` holds settings, accounting
