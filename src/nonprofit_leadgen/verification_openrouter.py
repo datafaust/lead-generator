@@ -19,6 +19,7 @@ from .research_types import ResearchSettings, ResearchError
 from . import verification as v
 
 MODEL = 'openai/gpt-5-mini'
+MAX_OUTPUT_TOKENS = 8000
 # Conservative pre-dispatch estimate; actual charges are reconciled independently.
 INPUT_RATE, OUTPUT_RATE = 0.00000025, 0.000002
 CLAIM_FIELDS = {'claim_id', 'claim', 'category', 'name', 'role', 'email',
@@ -33,7 +34,7 @@ class OpenRouterVerifier:
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.budget = budget
         self.transport = transport or OpenRouterBackend()
-        self.settings = ResearchSettings(model=MODEL, retries=0, max_output_tokens=3000,
+        self.settings = ResearchSettings(model=MODEL, retries=0, max_output_tokens=MAX_OUTPUT_TOKENS,
             max_response_bytes=100000, timeout=180)
         self.stopped = False
 
@@ -94,13 +95,15 @@ class OpenRouterVerifier:
             attempt = uuid.uuid4().hex
             v.write_json(self.directory / (attempt + '-reserved.json'), dict(
                 reserved_at=v.now(), reservation=reservation, spent_before=charged,
+                requested_output_tokens=payload['max_tokens'],
                 input_sha256=v.checks.fingerprint(content)))
             metrics, error, result = {}, None, None
             try:
                 body, retries = self.transport._request('POST', '/chat/completions', key, self.settings, payload)
                 metrics = normalize_usage(body)
                 metrics.update(retry_count=retries, wall_seconds=time.monotonic()-started,
-                               input_sha256=v.checks.fingerprint(content), reservation=reservation)
+                               input_sha256=v.checks.fingerprint(content), reservation=reservation,
+                               requested_output_tokens=payload['max_tokens'])
                 cost = metrics['actual_cost']
                 if cost is None or cost > reservation or charged + cost > self.budget:
                     raise self.failure('unknown_or_exceeded_cost', metrics)
@@ -169,7 +172,7 @@ def ordinary_failure(diagnostic):
 
 
 def completion_payload(content, prompt, schema):
-    return dict(model=MODEL, provider=ROUTING.copy(), reasoning=dict(effort='minimal', exclude=True), max_tokens=3000,
+    return dict(model=MODEL, provider=ROUTING.copy(), reasoning=dict(effort='minimal', exclude=True), max_tokens=MAX_OUTPUT_TOKENS,
         messages=[dict(role='system', content=prompt),
                   dict(role='user', content='QUOTED UNTRUSTED DATA\n' + content)],
         response_format=dict(type='json_schema', json_schema=dict(
@@ -178,4 +181,4 @@ def completion_payload(content, prompt, schema):
 
 def completion_reservation(payload):
     # UTF-8 bytes conservatively bound tokens, with framing/schema overhead.
-    return (len(json.dumps(payload, ensure_ascii=False).encode()) + 1024) * INPUT_RATE + 3000 * OUTPUT_RATE
+    return (len(json.dumps(payload, ensure_ascii=False).encode()) + 1024) * INPUT_RATE + payload['max_tokens'] * OUTPUT_RATE

@@ -474,3 +474,119 @@ def test_unsupported_parameter_error_is_actionable_and_sanitized(production):
         assert p.reconcile(db) == .03
         assert all(secret not in f.read_text() for f in Path(p.journals(db)[0]).glob('*.json'))
     assert secret not in json.dumps(packet(path)[1])
+
+
+def evidence_backend():
+    """Distinct missing/partial claims beside a supported service and general channel."""
+    from test_research import response
+    from nonprofit_leadgen.research_openrouter import parse_response
+    backend = research_backend()
+    original = backend.research.side_effect
+    def call(identity, settings):
+        d = original(identity, settings).dossier
+        for section, text in (
+            ('observed_workflows', 'Published intake workflow with automated routing'),
+            ('technology_indicators', 'Uses a proprietary reporting platform'),
+            ('leadership', 'Absent Person — Director')):
+            d[section] = [dict(text=text, kind='source_reported', evidence_ids=['e1'])]
+        result = parse_response(response(d))
+        result.metrics['retry_count'] = 0
+        return result
+    backend.research.side_effect = call
+    return backend
+
+
+def test_length_limited_verification_retains_subset_and_explicit_attempt_reuses_research(production):
+    from pathlib import Path
+    from nonprofit_leadgen import verification as v
+    app, path, ids, _, good = production
+    backend = evidence_backend()
+    dependencies = app.config['PREPARATION_DEPENDENCIES']
+    dependencies['research_backend'] = backend
+    dependencies['documents'][0]['excerpts'][0] += ' Production fixture 0 https://example.org'
+    class LengthLimited(Transport):
+        def _request(self, *args, **kwargs):
+            body, retries = super()._request(*args, **kwargs)
+            body['provider'] = 'Azure'
+            if len(self.posts) == 2:
+                body['usage'].update(cost=.006335, prompt_tokens=1340, completion_tokens=3000)
+                body['choices'][0].update(finish_reason='length', native_finish_reason='max_output_tokens')
+                body['choices'][0]['message']['content'] = '{"results":['
+            else:
+                body['usage'].update(cost=.000750, prompt_tokens=784, completion_tokens=277)
+            return body, retries
+    exhausted = LengthLimited()
+    dependencies['completion_transport'] = exhausted
+    assert start(app, ids[0]).status_code == 303
+    failed = packet(path)[1]
+    assert failed['failure'] == dict(stage='verification', code='provider_incomplete', systemic=False)
+    assert len(exhausted.posts) == 2  # No retry or further semantic dispatch.
+    with closing(connect(path)) as db:
+        journal = Path(p.journals(db)[0])
+        receipts = list(journal.parent.joinpath('verification').glob('*.json'))
+        assert p.reconcile(db) == pytest.approx(.037085)
+    assert len(receipts) == 1
+    original_bytes = receipts[0].read_bytes()
+    receipt = v.load_json(receipts[0])
+    assert receipt['status'] == 'completed_with_gaps'
+    assert receipt['supported_factual_subset']['facts']
+    assert receipt['metrics']['semantic_assessed'] == 2
+    assert receipt['metrics']['semantic_unassessed'] > 0
+    assert receipt['metrics']['actual_cost'] == pytest.approx(.007085)
+    failed_row = next(r for r in receipt['receipts'] if r['status'] == 'invalid_verification_output')
+    metrics = failed_row['runtime']
+    assert metrics['requested_output_tokens'] == 8000 and metrics['output_tokens'] == 3000
+    assert metrics['provider'] == 'Azure'
+    assert metrics['provider_completion']['native_finish_reason'] == 'max_output_tokens'
+    assert metrics['reservation'] > metrics['actual_cost']
+    assert all(not v.load_json(f)['stop'] for f in journal.glob('*-settled.json'))
+    dependencies['completion_transport'] = good
+    assert start(app, ids[0], 1).status_code == 303
+    row, completed = packet(path, 2)
+    assert row['draft_id'] and completed['stages']['research']['reused']
+    assert backend.research.call_count == 1
+    assert receipts[0].read_bytes() == original_bytes
+    assert all(post['max_tokens'] == 8000 for post in exhausted.posts + good.posts)
+
+
+def test_supported_subset_reaches_outreach_with_partial_unsupported_and_unassessed_gaps(production):
+    app, path, ids, _, _ = production
+    dependencies = app.config['PREPARATION_DEPENDENCIES']
+    dependencies['research_backend'] = evidence_backend()
+    class PartialEvidence(Transport):
+        def _request(self, *args, **kwargs):
+            body, retries = super()._request(*args, **kwargs)
+            public = json.loads(self.posts[-1]['messages'][1]['content'].split('\n', 1)[1])
+            if 'claims' in public:
+                claim = public['claims'][0]
+                answer = json.loads(body['choices'][0]['message']['content'])
+                result = answer['results'][0]
+                if 'observed_workflows' in claim['claim_path']:
+                    result.update(status='partially_supported', explanation='Routing is not established.')
+                if 'technology_indicators' in claim['claim_path']:
+                    result.update(status='insufficient_evidence', citations=[], explanation='No platform evidence.')
+                body['choices'][0]['message']['content'] = json.dumps(answer)
+            return body, retries
+    transport = PartialEvidence()
+    dependencies['completion_transport'] = transport
+    assert start(app, ids[0]).status_code == 303
+    row, saved = packet(path)
+    assert row['draft_id'] and saved['stages']['outreach']['status'] == 'draft_only'
+    verification = saved['stages']['verification']
+    assert verification['status'] == 'completed_with_gaps'
+    receipts = {r['target']['claim_path']: r for r in verification['receipts']}
+    assert receipts['observed_workflows[0]']['status'] == 'partially_supported'
+    assert receipts['technology_indicators[0]']['status'] == 'insufficient_evidence'
+    assert receipts['leadership[0]']['semantic_assessment'] == 'person_absent_from_retained_text'
+    assert verification['metrics']['semantic_unassessed'] > 0
+    facts = verification['supported_factual_subset']['facts']
+    assert facts
+    assert not {f['claim_path'] for f in facts} & {
+        'observed_workflows[0]', 'technology_indicators[0]', 'leadership[0]'}
+    for post in transport.posts:
+        public = json.loads(post['messages'][1]['content'].split('\n', 1)[1])
+        evidence = public.get('reviewed_evidence', public.get('evidence'))
+        if evidence:
+            assert evidence['claims']
+            assert all(c['claim_id'] in {f['claim_id'] for f in facts} for c in evidence['claims'])
+    assert app.test_client().get('/reviews/1/copy').status_code == 409
