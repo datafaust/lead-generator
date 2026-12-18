@@ -1,3 +1,25 @@
+## Persistent prospect inspection — issue #24 (2026-12-18)
+
+Normal schema-7 startup now exposes `/reviews` and canonical record details in
+navigation, including the five existing synthetic packets and linked drafts.
+Inspection uses retained data without seeding or modifying records. Synthetic
+warnings remain visible in ordinary draft views; canonical writes and synthetic
+draft edits are rejected server-side. Isolated `/review` remains separate.
+Approval, contact acceptance, editing and decision history for canonical reviews
+require separate workflow work; see [persistent reviews](docs/PERSISTENT_REVIEWS.md).
+
+Validation: 1,303 offline tests passed, 18 private-artifact tests skipped, one
+existing pytest warning. Installed-wheel startup/restart with five disposable
+packets and assets passed with unchanged database bytes. The existing CI Docker
+smoke now covers packaged review routes and recreation; local execution was
+unavailable without a daemon socket. No production access, migration, deployment,
+inference, spending, contact acceptance or sending occurred.
+
+Security review: local records rendered to the existing operator browser, escaped
+stored content, filtered links, bound SQL, organization-scoped associations and
+read-only review routes. Owner release approval remains required; displayed data
+still requires human judgment and synthetic material must never support outreach.
+
 ## Synthetic production review fixtures — issue #22 (2026-12-17)
 
 Added offline `prepare-synthetic-reviews` preview/apply for five owner-selected

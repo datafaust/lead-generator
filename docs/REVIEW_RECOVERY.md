@@ -1,7 +1,11 @@
-# Prospect preparation and review on qtb-server
+# Isolated prospect preparation and review on qtb-server
+
+Normal canonical inspection is available at `/reviews` without these steps; see
+[persistent reviews](PERSISTENT_REVIEWS.md). This guide covers only the separate
+isolated workspace workflow.
 
 The owner must perform these steps; they have not been run or verified on the
-server. The default `web` service does not enable review. Its existing Tailscale
+server. The default `web` service does not enable isolated review. Its existing Tailscale
 endpoint may be accessible to other users, so leave it in canonical mode. Review
 has no login and must be restricted to a trusted operator.
 

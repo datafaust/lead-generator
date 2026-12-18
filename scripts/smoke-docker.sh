@@ -73,6 +73,22 @@ with connect('/app/data/nonprofits.db') as db:
 PY
 docker compose run --rm --no-deps --entrypoint nonprofit-leadgen web --db /app/data/nonprofits.db backup --output /app/data/pre-migration.db
 docker compose run --rm --no-deps --entrypoint nonprofit-leadgen web --db /app/data/nonprofits.db migrate
+# Already-present schema-7 packets must be visible at normal startup, without setup in web.
+docker compose run --rm --no-deps -T --entrypoint python web - <<'PYREVIEW'
+from nonprofit_leadgen.storage import connect, persist_organization
+from nonprofit_leadgen.campaigns import enroll
+from nonprofit_leadgen.synthetic_reviews import prepare
+ids = []
+with connect('/app/data/nonprofits.db') as db:
+    for index in range(5):
+        oid = persist_organization(db, dict(name=f'Synthetic review business {index}',
+            category='accounting firm',city='Queens',state='NY',zip_code='11101'))
+        db.execute("UPDATE organizations SET organization_type='private_business' WHERE organization_id=?", (oid,))
+        enroll(db, oid, 'business_paid')
+        ids.append(oid)
+    db.commit()
+prepare('/app/data/nonprofits.db', ids, apply=True)
+PYREVIEW
 docker compose up --no-build --wait --wait-timeout 60 web
 docker compose exec -T web python - <<'PY'
 import http.client
@@ -104,7 +120,7 @@ def request(method, path, host='serve.example.test:8443', origin=None, form=None
     if response.status == 200:
         assert response.getheader('Referrer-Policy') == 'same-origin'
     return response.status, response.read()
-for path in ('/healthz', '/readyz', '/', '/imports', '/research', '/leads/smoke', '/static/style.css', '/static/outreach.js'):
+for path in ('/healthz', '/readyz', '/', '/imports', '/research', '/leads/smoke', '/reviews', '/static/style.css', '/static/outreach.js'):
     assert request('GET', path)[0] == 200, path
 for host in ('localhost', '127.0.0.1', 'serve.example.test', 'serve.example.test:8443'):
     assert request('GET', '/healthz', host)[0] == 200
@@ -120,6 +136,18 @@ for origin, token in [('https://evil.test', csrf), ('https://serve.example.test'
     assert request('POST', '/leads/smoke/contacts', origin=origin, form={**form, 'csrf_token': token})[0] == 403
 assert request('POST', '/leads/smoke/drafts', form={'csrf_token': csrf})[0] == 403
 assert request('POST', '/leads/smoke/contacts', origin='https://serve.example.test:8443', form=form)[0] == 303
+_, queue = request('GET', '/reviews')
+assert queue.count(b'fabricated review fixture') == 5
+for review_id in range(1, 6):
+    code, review = request('GET', f'/reviews/{review_id}')
+    assert code == 200 and b'DO NOT SEND' in review and b'unaccepted' in review
+    assert request('POST', f'/reviews/{review_id}', form={'csrf_token': csrf, 'action': 'draft_approve'})[0] == 405
+with sqlite3.connect('/app/data/nonprofits.db') as db:
+    for oid, draft_id in db.execute('SELECT organization_id,draft_id FROM prospect_reviews'):
+        code, draft = request('GET', f'/leads/{oid}?draft={draft_id}')
+        assert code == 200 and b'DO NOT SEND' in draft and b'id="copy-draft"' not in draft
+        assert request('POST', f'/leads/{oid}/drafts/{draft_id}/edit',
+                       form={'csrf_token': csrf, 'subject': 'edited', 'body': 'edited'})[0] == 403
 conn.close()
 with sqlite3.connect('/app/data/pre-migration.db') as db:
     assert db.execute('PRAGMA user_version').fetchone()[0] == 2
@@ -139,10 +167,12 @@ with sqlite3.connect('/app/data/nonprofits.db') as db:
     assert db.execute('PRAGMA user_version').fetchone()[0] == 7
     assert db.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
     assert not db.execute('PRAGMA foreign_key_check').fetchall()
-    assert db.execute('SELECT count(*) FROM organizations').fetchone()[0] == 1
+    assert db.execute('SELECT count(*) FROM organizations').fetchone()[0] == 6
     assert db.execute('SELECT count(*) FROM email_contacts').fetchone()[0] == 1
 with urllib.request.urlopen('http://127.0.0.1:5055/readyz', timeout=5) as response:
     assert json.load(response) == {'status': 'ready', 'schema': 7}
+with urllib.request.urlopen('http://127.0.0.1:5055/reviews', timeout=5) as response:
+    assert response.read().count(b'fabricated review fixture') == 5
 # Readiness notices a missing database; liveness stays independent, no empty DB created.
 p = Path('/app/data/nonprofits.db')
 p.rename(p.with_suffix('.held'))

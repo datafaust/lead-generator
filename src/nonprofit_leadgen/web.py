@@ -24,6 +24,7 @@ from .migrations import read_only as _connect_read_only, version, MIGRATIONS
 from .normalize import BOROUGHS
 from .outreach import DraftError, LENGTHS, OBJECTIVES, TONES, generate_draft, list_installed_models, preferred_model
 from .storage import connect, edit_outreach_draft, record_email_contact, save_outreach_draft
+from .persistent_reviews import synthetic_draft
 
 PAGE_SIZE = 50
 MAX_QUERY_LENGTH = 100
@@ -332,8 +333,9 @@ def create_app(db_path="data/nonprofits.db", *, review_directory=None):
             website_emails = db.execute("""SELECT email, source_url, discovered_at, verification_status
                 FROM website_emails WHERE organization_id=? AND claimed_url=? ORDER BY email""",
                 (lead_id, lead["website"])).fetchall()
-            drafts = db.execute("""SELECT draft_id, objective, tone, length, model, created_at, status
+            drafts = db.execute("""SELECT *
                 FROM outreach_drafts WHERE organization_id=? ORDER BY draft_id DESC LIMIT 30""", (lead_id,)).fetchall()
+            drafts = [dict(d, synthetic=synthetic_draft(db, d)) for d in drafts]
             research_runs=research_history(db,lead_id)
             research_run=None
             requested_run=request.args.get('research_run')
@@ -368,6 +370,7 @@ def create_app(db_path="data/nonprofits.db", *, review_directory=None):
             economic_releases=[dict(r) for r in db.execute('SELECT * FROM geo_data_releases')] if refs['acs'] or refs['zbp'] or refs['industry'] else []
             selected = request.args.get("draft", type=int)
             draft = db.execute("SELECT * FROM outreach_drafts WHERE draft_id=? AND organization_id=?", (selected, lead_id)).fetchone() if selected else None
+            draft_synthetic = bool(draft and synthetic_draft(db, draft))
             if selected and draft is None:
                 abort(404)
         model_error = None
@@ -383,7 +386,7 @@ def create_app(db_path="data/nonprofits.db", *, review_directory=None):
         if not models and model_error is None:
             model_error = "No writing models are installed in Ollama. Install one manually, then reload."
         return render_template("detail.html", research_runs=research_runs, research_run=research_run, research_sections=RESEARCH_SECTIONS, safe_research_url=safe_research_url, economic_context=economic_context, economic_releases=economic_releases, canonical_contacts=canonical_contacts, memberships=memberships, observations=observations, issues=issues, campaign_options=campaign_options, lead=lead, sources=sources, checks=checks, website_emails=website_emails,
-                               drafts=drafts, draft=draft, warnings=json.loads(draft["warnings_json"]) if draft else [],
+                               drafts=drafts, draft=draft, draft_synthetic=draft_synthetic, warnings=json.loads(draft["warnings_json"]) if draft else [],
                                objectives=OBJECTIVES, tones=TONES, lengths=LENGTHS, csrf_token=app.config["DRAFT_CSRF_TOKEN"],
                                models=models, default_model=preferred_model(models), model_error=model_error,
                                error=error, form=form or {}, contacts=contacts, contact_error=contact_error)
@@ -457,10 +460,17 @@ def create_app(db_path="data/nonprofits.db", *, review_directory=None):
         if len(lead_id) > 64 or not subject.strip() or not body.strip() or len(subject) > 200 or len(body) > 4000:
             abort(400)
         with closing(connect(path)) as db:
+            draft = db.execute('SELECT * FROM outreach_drafts WHERE draft_id=? AND organization_id=?',
+                               (draft_id, lead_id)).fetchone()
+            if draft and synthetic_draft(db, draft):
+                abort(403)
             if not edit_outreach_draft(db, draft_id, lead_id, subject, body):
                 abort(404)
         return redirect(url_for("detail", lead_id=lead_id, draft=draft_id, **_list_state()) + "#outreach", code=303)
 
+    if review_directory is None:
+        from .persistent_reviews import register as register_persistent_reviews
+        register_persistent_reviews(app)
     if review_directory is not None:
         from .review import register
         register(app, review_directory)

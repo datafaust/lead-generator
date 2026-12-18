@@ -1,0 +1,1 @@
+{% macro values(item) %}<dl>{% for key, value in item.items() %}<dt>{{ key|replace('_',' ') }}</dt><dd>{% if value is string %}{{ value }}{% else %}<pre class="review-text">{{ value|tojson(indent=2) }}</pre>{% endif %}</dd>{% endfor %}</dl>{% endmacro %}
