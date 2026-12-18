@@ -1,0 +1,11 @@
+{% extends 'base.html' %}
+{% block title %}Persistent prospect reviews{% endblock %}
+{% block content %}
+<h1>Prospect review queue</h1>
+<p>Persistent preparation and review records · inspection only · no sending.</p>
+<p>Contact acceptance, draft editing and approval are unavailable in this view.</p>
+<form method="get"><label>Status <select name="status"><option value="">All</option>{% for state in states %}<option {% if selected == state %}selected{% endif %}>{{ state }}</option>{% endfor %}</select></label><button>Filter</button></form>
+<table><thead><tr><th>Prospect</th><th>Review</th><th>Preparation</th><th>Linked draft</th></tr></thead><tbody>
+{% for row in rows %}<tr><td><a href="{{ url_for('persistent_prospect_review', review_id=row.prospect_review_id) }}">{{ row.name or row.organization_id }}</a>{% if row.synthetic %}<p class="form-error" role="alert"><strong>{{ synthetic_warning }}</strong></p>{% endif %}</td><td>{{ row.status }}</td><td>#{{ row.preparation_run_id }} · {{ row.preparation_status or 'Missing preparation' }}<br>{{ row.campaign_id or 'Unknown campaign' }} · version {{ row.campaign_version or 'unknown' }}</td><td>{{ row.draft_id or 'Missing' }}</td></tr>{% else %}<tr><td colspan="4">No prospects match.</td></tr>{% endfor %}
+</tbody></table>
+{% endblock %}

@@ -2,7 +2,7 @@
 {% block title %}{{ row.payload.name }} · Review{% endblock %}
 {% macro fields() %}<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="revision" value="{{ row.revision }}">{% endmacro %}
 {% macro citations(refs) %}{% for ref in refs %}<blockquote>{{ ref.quote }}<br>{% if ref.source_url|website_href %}<a href="{{ ref.source_url|website_href }}" rel="noreferrer">{{ ref.source_url }}</a>{% endif %} · {{ ref.document_id }} / block {{ ref.excerpt_index }}</blockquote>{% endfor %}{% endmacro %}
-{% macro values(item) %}<dl>{% for key, value in item.items() %}<dt>{{ key|replace('_',' ') }}</dt><dd>{% if value is string %}{{ value }}{% else %}<pre class="review-text">{{ value|tojson(indent=2) }}</pre>{% endif %}</dd>{% endfor %}</dl>{% endmacro %}
+{% from 'review_values.html' import values %}
 {% block content %}
 <a href="{{ url_for('review_queue') }}">← Review queue</a>
 <h1>{{ row.payload.name }}</h1>

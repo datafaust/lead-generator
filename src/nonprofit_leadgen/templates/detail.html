@@ -64,16 +64,19 @@
         <button type="submit" id="generate-button"{% if not models %} disabled{% endif %}>{{ 'Regenerate as new draft' if draft else 'Generate draft' }}</button><p class="hint" id="loading-status" role="status" hidden>Generating locally; this may take a minute…</p>
       </form>
       {% if draft %}<div class="draft-editor"><p class="hint">Draft {{ draft.draft_id }} · {{ draft.status|capitalize }} · {{ draft.model }} · {{ draft.created_at[:16] }}</p>
-        <form action="{{ url_for('save_draft_edit', lead_id=lead.organization_id, draft_id=draft.draft_id, **list_state) }}" method="post">
+        {% if draft_synthetic %}<p class="form-error" role="alert"><strong>SYNTHETIC · DO NOT SEND. Fabricated fixture; unverified and unapproved. Editing and copying are unavailable.</strong></p>
+        <h3>{{ draft.edited_subject if draft.edited_subject is not none else draft.generated_subject }}</h3>
+        <pre class="review-text">{{ draft.edited_body if draft.edited_body is not none else draft.generated_body }}</pre>
+        {% else %}<form action="{{ url_for('save_draft_edit', lead_id=lead.organization_id, draft_id=draft.draft_id, **list_state) }}" method="post">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <label for="draft-subject">Subject</label><input id="draft-subject" name="subject" maxlength="200" required value="{{ draft.edited_subject if draft.edited_subject is not none else draft.generated_subject }}">
           <label for="draft-body">Email body</label><textarea id="draft-body" name="body" maxlength="4000" rows="12" required>{{ draft.edited_body if draft.edited_body is not none else draft.generated_body }}</textarea>
           <button type="submit">Save edits</button><button type="button" class="secondary-button" id="copy-draft">Copy subject and body</button><p class="hint" id="copy-status" role="status"></p>
         </form>
-        <p class="hint"><strong>Personalization basis:</strong> {{ draft.personalization_basis }}</p>
+        {% endif %}<p class="hint"><strong>Personalization basis:</strong> {{ draft.personalization_basis }}</p>
         {% if warnings %}<p class="hint"><strong>Model warnings:</strong> {{ warnings|join('; ') }}</p>{% endif %}
       </div>{% endif %}
-      {% if drafts %}<div class="draft-history"><h3>Saved drafts</h3>{% for item in drafts %}<p><a href="{{ url_for('detail', lead_id=lead.organization_id, draft=item.draft_id, **list_state) }}#outreach">{{ item.created_at[:16] }} · {{ objectives[item.objective][0] }} · {{ item.status }}</a></p>{% endfor %}</div>{% endif %}
+      {% if drafts %}<div class="draft-history"><h3>Saved drafts</h3>{% for item in drafts %}<p><a href="{{ url_for('detail', lead_id=lead.organization_id, draft=item.draft_id, **list_state) }}#outreach">{{ item.created_at[:16] }} · {{ objectives[item.objective][0] }} · {{ item.status }}{% if item.synthetic %} · SYNTHETIC · DO NOT SEND{% endif %}</a></p>{% endfor %}</div>{% endif %}
     </section>
   </div>
 </div>

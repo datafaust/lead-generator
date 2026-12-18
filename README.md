@@ -580,3 +580,8 @@ Deployment and rollback activation use unpublished containers, including the leg
 baseline; port publication follows a durable readiness-checked decision. Recovery
 checks the complete configuration input set. Backup/rehearsal use private disk
 scratch with capacity checks before web shutdown. Tailscale configuration is retained.
+
+Persistent schema-7 prospect inspection is available in normal navigation at
+`/reviews`, including retained synthetic packets and linked drafts. See
+[Persistent prospect reviews](docs/PERSISTENT_REVIEWS.md) for behavior, safeguards
+and the read-only interaction limits.
