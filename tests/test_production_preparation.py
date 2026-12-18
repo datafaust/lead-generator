@@ -261,3 +261,172 @@ def test_running_partial_packet_does_not_accept_human_actions(production, monkey
     assert packet(path)[1]['events'] == []
     assert action(app, 1, 0, 'defer', note='After preparation').status_code == 303
     assert len(packet(path)[1]['events']) == 1
+
+
+def reconcile_action(app, rid=1, revision=0):
+    return app.test_client().post(f'/reviews/{rid}/reconcile', data=dict(
+        csrf_token=app.config['DRAFT_CSRF_TOKEN'], revision=revision, review_confirmed='yes'))
+
+
+@pytest.mark.parametrize('status', [400, 401, 402, 403, 404, 422, 429])
+def test_uncharged_api_rejection_allows_intentional_recovery(production, status):
+    from nonprofit_leadgen.research_openrouter import OpenRouterBackend
+    from test_research import mocked_session
+    app, path, ids, backend, transport = production
+    session = mocked_session(status=status)
+    app.config['PREPARATION_DEPENDENCIES']['completion_transport'] = OpenRouterBackend(session)
+    assert start(app, ids[0]).status_code == 303
+    assert session.request.call_count == 1  # No catalog call, automatic retry or later claim dispatch.
+    saved = packet(path)[1]
+    assert saved['failure'] == dict(stage='verification', code=f'provider_http_{status}', systemic=False)
+    assert f'provider_http_{status}'.encode() in app.test_client().get('/reviews/1').data
+    with closing(connect(path)) as db:
+        assert p.reconcile(db) == .03  # Completed research only; no invented completion charge.
+    app.config['PREPARATION_DEPENDENCIES']['completion_transport'] = transport
+    assert start(app, ids[0], 1).status_code == 303
+    assert packet(path, 2)[1]['payload']
+    assert packet(path, 2)[1]['stages']['research']['reused']
+    assert backend.research.call_count == 1
+    assert not packet(path)[1]['payload']  # Original failure remains a failure.
+
+
+def test_legacy_preflight_hold_recovery_rechecks_accounting_and_reuses_research(production, monkeypatch):
+    from nonprofit_leadgen import verification as v
+    app, path, ids, backend, transport = production
+    original = p.OpenRouterVerifier.verify
+    def old_preflight(*args):
+        raise v.SemanticFailure('model_capabilities_or_pricing_changed', systemic=True)
+    monkeypatch.setattr(p.OpenRouterVerifier, 'verify', old_preflight)
+    start(app, ids[0])
+    saved = packet(path)[1]
+    assert saved['failure']['code'] == 'model_capabilities_or_pricing_changed'
+    assert saved['failure']['systemic'] and not transport.posts
+    with closing(connect(path)) as db:
+        from pathlib import Path
+        journal = Path(p.journals(db)[0])
+        assert not list(journal.glob('*-reserved.json'))
+        assert not list(journal.glob('*-settled.json'))
+        assert p.reconcile(db) == .03
+    assert start(app, ids[1]).status_code == 409
+    assert reconcile_action(app, revision=1).status_code == 409  # Stale review is never recovery.
+    assert reconcile_action(app).status_code == 303
+    assert saved['stages'] == packet(path)[1]['stages']
+    assert not transport.posts and backend.research.call_count == 1
+    monkeypatch.setattr(p.OpenRouterVerifier, 'verify', original)
+    assert start(app, ids[0], 1).status_code == 303
+    assert packet(path, 2)[1]['payload'] and packet(path, 2)[1]['stages']['research']['reused']
+    assert backend.research.call_count == 1
+
+
+@pytest.mark.parametrize('status', [500, 502])
+def test_uncertain_http_charge_keeps_recovery_hold(production, status):
+    from nonprofit_leadgen.research_openrouter import OpenRouterBackend
+    from test_research import mocked_session
+    app, path, ids, _, _ = production
+    session = mocked_session(status=status)
+    app.config['PREPARATION_DEPENDENCIES']['completion_transport'] = OpenRouterBackend(session)
+    start(app, ids[0])
+    assert packet(path)[1]['failure']['systemic']
+    assert session.request.call_count == 1
+    assert reconcile_action(app).status_code == 409
+    assert start(app, ids[1]).status_code == 409
+
+
+def test_azure_routing_normal_research_verification_opportunities_and_draft(production):
+    from nonprofit_leadgen.research_openrouter import OpenRouterBackend
+    from test_research import mocked_session, chat_response
+    app, path, ids, backend, _ = production
+    dependencies = app.config['PREPARATION_DEPENDENCIES']
+    # Existing simulated research supplies the organization-specific dossier.
+    with closing(connect(path)) as db:
+        identity = p.research.prepare_input(db, ids[0])
+    result = backend.research(identity, dependencies['research_settings'])
+    body = chat_response(result.dossier)
+    body['provider'] = 'Azure'
+    session = mocked_session(body)
+    dependencies['research_backend'] = OpenRouterBackend(session)
+    class AzureTransport(Transport):
+        def _request(self, method, route, key, settings, payload=None):
+            assert method == 'POST'  # Azure/max_completion_tokens catalog is never a gate.
+            assert payload['provider'] == dict(data_collection='deny', zdr=True)
+            assert not {'tools', 'plugins', 'tool_choice'} & payload.keys()
+            body, retries = super()._request(method, route, key, settings, payload)
+            body['provider'] = 'Azure'
+            return body, retries
+    transport = AzureTransport()
+    dependencies['completion_transport'] = transport
+    assert start(app, ids[0]).status_code == 303
+    row, saved = packet(path)
+    assert row['draft_id'] and set(saved['stages']) == {'research', 'verification', 'contacts', 'opportunities', 'outreach'}
+    assert session.request.call_count == 1 and len(transport.posts) >= 3
+    assert session.request.call_args.kwargs['json']['provider'] == dict(data_collection='deny', zdr=True)
+    with closing(connect(path)) as db:
+        assert p.reconcile(db) > 0
+        assert not db.execute('SELECT 1 FROM contacts').fetchone()
+    assert app.test_client().get('/reviews/1/copy').status_code == 409
+
+
+def test_settled_completion_exhaustion_is_not_a_financial_hold(production):
+    app, path, ids, backend, transport = production
+    class Exhausted(Transport):
+        def _request(self, *args, **kwargs):
+            body, retries = super()._request(*args, **kwargs)
+            body['choices'][0]['finish_reason'] = 'length'
+            return body, retries
+    exhausted = Exhausted()
+    app.config['PREPARATION_DEPENDENCIES']['completion_transport'] = exhausted
+    start(app, ids[0])
+    saved = packet(path)[1]
+    assert saved['failure'] == dict(stage='verification', code='provider_incomplete', systemic=False)
+    assert len(exhausted.posts) == 1
+    with closing(connect(path)) as db:
+        assert p.reconcile(db) == pytest.approx(.031)
+    app.config['PREPARATION_DEPENDENCIES']['completion_transport'] = transport
+    assert start(app, ids[0], 1).status_code == 303
+    assert packet(path, 2)[1]['payload'] and backend.research.call_count == 1
+
+
+@pytest.mark.parametrize('failure', ['uncharged', 'invalid_output', 'exhausted'])
+def test_ordinary_research_failure_retains_accounting_and_allows_explicit_attempt(production, failure):
+    from nonprofit_leadgen.research_openrouter import OpenRouterBackend
+    from test_research import mocked_session, chat_response
+    app, path, ids, backend, _ = production
+    body = chat_response()
+    body['choices'][0]['message']['content'] = '{invalid'
+    if failure == 'exhausted':
+        body['choices'][0]['finish_reason'] = 'length'
+    session = mocked_session(body, status=400 if failure == 'uncharged' else 200)
+    app.config['PREPARATION_DEPENDENCIES']['research_backend'] = OpenRouterBackend(session)
+    start(app, ids[0])
+    saved = packet(path)[1]
+    assert saved['failure']['systemic'] is False
+    assert saved['failure']['stage'] == 'research'
+    assert saved['failure']['code'] == dict(uncharged='provider_http_400',
+        invalid_output='invalid_provider_output', exhausted='provider_incomplete')[failure]
+    with closing(connect(path)) as db:
+        assert p.reconcile(db) == (0 if failure == 'uncharged' else .03)
+    app.config['PREPARATION_DEPENDENCIES']['research_backend'] = backend
+    assert start(app, ids[0], 1).status_code == 303
+    assert packet(path, 2)[1]['payload']
+    with closing(connect(path)) as db:
+        assert db.execute('SELECT count(*) FROM research_runs').fetchone()[0] == 2
+        assert db.execute('SELECT status FROM research_runs ORDER BY run_id LIMIT 1').fetchone()[0] == 'failed'
+
+
+def test_unsupported_parameter_error_is_actionable_and_sanitized(production):
+    from nonprofit_leadgen.research_openrouter import OpenRouterBackend
+    from test_research import mocked_session
+    app, path, ids, _, _ = production
+    secret = 'PRIVATE-KEY-MUST-NOT-BE-RETAINED'
+    session = mocked_session(dict(error=dict(code=400,
+        message=f'Unsupported parameter reasoning for selected endpoint. Authorization: Bearer {secret}')), status=400)
+    app.config['PREPARATION_DEPENDENCIES']['completion_transport'] = OpenRouterBackend(session)
+    start(app, ids[0])
+    assert packet(path)[1]['failure']['provider_error'] == 'unsupported_parameter'
+    page = app.test_client().get('/reviews/1').data
+    assert b'unsupported parameter' in page and secret.encode() not in page
+    with closing(connect(path)) as db:
+        from pathlib import Path
+        assert p.reconcile(db) == .03
+        assert all(secret not in f.read_text() for f in Path(p.journals(db)[0]).glob('*.json'))
+    assert secret not in json.dumps(packet(path)[1])

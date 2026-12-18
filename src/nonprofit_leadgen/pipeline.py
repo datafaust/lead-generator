@@ -410,8 +410,12 @@ def stage_result(db, stage, prior, run, oid, name, verification_directory, docum
         value = v.verify_research_run(db, run, directory=verification_directory,
             documents=documents, approved_urls=None if acquire else [], semantic=True,
             semantic_client=semantic_client, semantic_budget=completion_budget)
-        if value.get('semantic_stop') or value['status'] in ('failed', 'interrupted'):
-            raise ValueError('verification_systemic_stop')
+        if value.get('semantic_stop'):
+            stop = value['semantic_stop']
+            raise v.SemanticFailure(stop['code'], systemic=stop['systemic'],
+                **({'provider_error': stop['provider_error']} if stop.get('provider_error') else {}))
+        if value['status'] in ('failed', 'interrupted'):
+            raise v.SemanticFailure('verification_invalid_input_or_receipt', systemic=True)
         if any(v.checks.INJECTION.search(q) for d in value['sources'] for q in d['excerpts']):
             raise ValueError('suspicious_source_instructions')
     elif stage == 'contacts':

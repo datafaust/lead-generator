@@ -718,7 +718,7 @@ def verify_research_run(db, run_id, *, directory='data/verification', documents=
                            diagnostic=diagnostic,
                            explanation='Semantic failure; see bounded diagnostic. No fallback or retry.')
                 report['metrics']['local_failures' if semantic_backend=='ollama' else 'remote_failures'] += 1
-                if diagnostic['systemic']:
+                if diagnostic['systemic'] or getattr(semantic_client, 'stopped', False) is True:
                     report['semantic_stop'] = diagnostic
                     model_unavailable = True
         report['metrics']['semantic_seconds'] = time.monotonic()-local_start

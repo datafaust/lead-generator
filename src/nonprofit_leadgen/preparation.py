@@ -148,7 +148,10 @@ def execute(database, oid, campaign, *, expected_attempt=0, research_settings=No
                                 db.execute('UPDATE prospect_reviews SET research_run_id=? WHERE prospect_review_id=?', (run, rid))
                             gate()  # Unknown costs or unsettled results remain systemic holds.
                             if value['status'] != 'completed':
-                                raise v.SemanticFailure('research_insufficient_evidence', systemic=False)
+                                error = db.execute('SELECT error_code FROM research_runs WHERE run_id=?', (run,)).fetchone()[0]
+                                raise v.SemanticFailure(error or 'research_insufficient_evidence', systemic=False,
+                                    **({'provider_error': value['metrics']['provider_error']}
+                                       if value['metrics'].get('provider_error') else {}))
                         with db:
                             db.execute('UPDATE prospect_reviews SET research_run_id=? WHERE prospect_review_id=?', (run, rid))
                     else:
@@ -189,11 +192,14 @@ def execute(database, oid, campaign, *, expected_attempt=0, research_settings=No
                     reconcile(db)
                     systemic = False
                 try:
+                    reconcile(db)
                     checkpoint(db, pid)
-                except (ValueError, OSError):
+                except (ValueError, OSError, KeyError, TypeError):
                     systemic = True
                 packet['failure'] = dict(stage=stage, code=exc.diagnostic['code'] if isinstance(exc, v.SemanticFailure) else 'preparation_stopped',
                                          systemic=systemic)
+                if isinstance(exc, v.SemanticFailure) and exc.diagnostic.get('provider_error'):
+                    packet['failure']['provider_error'] = exc.diagnostic['provider_error']
                 save(db, rid, packet)
                 summary = json.loads(db.execute('SELECT summary_json FROM preparation_runs WHERE preparation_run_id=?', (pid,)).fetchone()[0])
                 summary.update(packet['failure'])

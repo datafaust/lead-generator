@@ -13,8 +13,6 @@ from test_research import SETTINGS, response, mocked_session
 def test_serialized_request_preserves_strict_schema_and_tool_limits(monkeypatch):
     monkeypatch.setenv('OPENROUTER_API_KEY', 'synthetic-key-never-live')
     session = mocked_session()
-    catalog = mocked_session({'data': {'endpoints': [dict(provider_name='OpenAI', supported_parameters=['tools', 'structured_outputs'])]}}).request.return_value
-    session.request.side_effect = [catalog, session.request.return_value]
     OpenRouterBackend(session).research({'name': 'Synthetic organization'}, SETTINGS)
     call = session.request.call_args
     # Exercise requests' real JSON serialization, rather than checking Python objects alone.
@@ -26,7 +24,7 @@ def test_serialized_request_preserves_strict_schema_and_tool_limits(monkeypatch)
     fmt = actual['response_format']['json_schema']
     assert fmt == dict(name='organization_dossier_v1', strict=True, schema=DOSSIER_SCHEMA)
     assert set(fmt['schema']['required']) == set(DOSSIER_SCHEMA['properties'])
-    assert actual['provider'] == dict(only=['OpenAI'], allow_fallbacks=False, require_parameters=True, data_collection='deny', zdr=True)
+    assert actual['provider'] == dict(data_collection='deny', zdr=True)
     assert actual['tools'][0]['parameters']['max_uses'] == 3
     assert actual['tools'][1]['parameters']['max_uses'] == 6
     assert actual['max_tool_calls'] == 9

@@ -28,8 +28,6 @@ def test_exact_request_preservation_and_reasoning_only_difference(monkeypatch):
     frozen = json.loads((Path(__file__).parent/'fixtures/research-request.json').read_text())
     for effort in (None, 'medium'):
         session = mocked_session()
-        catalog = mocked_session({'data':{'endpoints':[dict(provider_name='OpenAI', supported_parameters=['tools','structured_outputs','reasoning'])]}}).request.return_value
-        session.request.side_effect = [catalog, session.request.return_value]
         user = json.loads(frozen['messages'][1]['content'])['quoted_organization_claims']
         OpenRouterBackend(session).research(user, replace(SETTINGS, reasoning_effort=effort))
         payload = session.request.call_args.kwargs['json']
@@ -38,10 +36,10 @@ def test_exact_request_preservation_and_reasoning_only_difference(monkeypatch):
         assert payload == frozen
 
 
-def test_reasoning_capability_required_before_post(monkeypatch):
+def test_reasoning_errors_come_from_completion_api(monkeypatch):
     monkeypatch.setenv('OPENROUTER_API_KEY', 'synthetic-key-never-live')
-    session = mocked_session({'data':{'endpoints':[dict(provider_name='OpenAI',supported_parameters=['tools','structured_outputs'])]}})
-    with pytest.raises(ResearchError, match='capabilities'):
+    session = mocked_session(status=400)
+    with pytest.raises(ResearchError, match='provider_http_400'):
         OpenRouterBackend(session).research({}, replace(SETTINGS, reasoning_effort='medium'))
     assert session.request.call_count == 1
 

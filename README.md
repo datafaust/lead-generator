@@ -295,10 +295,13 @@ uv run nonprofit-leadgen --db data/validation/REPLACE/isolated.db research-accep
 ```
 
 The model above is a low-cost evaluation candidate, not an evaluated recommendation.
-Select `--model` or `OPENROUTER_MODEL` explicitly. Standing destinations are
-`OpenAI` with `exa` search/fetch through `openrouter`; other destination settings are blocked. Native/auto engines are deliberately unavailable in M3:
-their search limits vary by provider. A live capability preflight requires both tool
-and structured-output support for the selected endpoint, without provider fallback.
+Select `--model` or `OPENROUTER_MODEL` explicitly. The existing standing authorization
+configuration remains `OpenAI` with `exa` search/fetch through `openrouter`; the legacy
+provider setting is retained for historical configuration compatibility and does not
+pin the actual inference endpoint. Other destination settings are blocked. Native/auto engines are deliberately unavailable in M3:
+their search limits vary by provider. OpenRouter routes the selected model across eligible endpoints with data collection
+denied and ZDR required. Endpoint catalogs and provider names do not block dispatch;
+unsupported models or parameters surface as API errors, and output is validated locally.
 Combination quality still needs live evaluation. No API calls occur during preview.
 
 M3.1a.2 uses OpenRouter **Chat Completions** with strict `response_format.json_schema`.
@@ -415,8 +418,8 @@ Semantic verification is opt-in with `--semantic`. Its default backend is
 `--semantic-backend openrouter`, using `openai/gpt-5-mini` at minimal supported
 reasoning effort (the model requires reasoning). Supply `--semantic-budget 0.25`
 (or a smaller positive USD ceiling) for the cumulative spend in that receipt directory.
-The adapter reuses existing OpenRouter authentication/transport and OpenAI-only,
-no-fallback, data-collection-denied, ZDR routing. It sends only the selected public
+The adapter reuses existing OpenRouter authentication/transport and data-collection-denied, ZDR routing
+across eligible providers for the selected model. It sends only the selected public
 claim and bounded public-source blocks; web/search/fetch and all other tools/plugins
 are disabled. It never sends private notes, whole databases or human audit labels.
 The original prompt, 12-block/6,500-character selection, schema, IDs and local
@@ -424,8 +427,10 @@ validation are shared with Ollama. Acquisition and receipts remain local.
 
 A local append-only `billing/` journal reserves bounded input/output cost before
 serial POSTs and settles actual reported cost. Missing/unknown charges, interrupted
-requests, incomplete responses, changed pricing or reservation overruns stop execution;
-there are no retries or backend fallbacks. Reuse the same directory to share its
+requests or reservation overruns keep a financial hold. Explicit uncharged API
+rejections and settled invalid output retain the error without a financial hold.
+There are no automatic paid retries or model fallbacks. Token rates are estimates,
+not endpoint pricing ceilings; actual reported charges remain authoritative. Reuse the same directory to share its
 ceiling across runs; changing directories does not create new spending authorization.
 Reservations cannot guarantee a hard cap on a provider's in-flight charge. Keep the
 journal with the receipts; do not clear holds to resume an incomplete experiment.
@@ -589,3 +594,11 @@ human editing, approval/defer/reject, review history and approved text copying.
 Synthetic packets remain inspection only; no email is sent. See
 [Persistent prospect reviews](docs/PERSISTENT_REVIEWS.md) for behavior, safeguards
 and the read-only interaction limits.
+
+Stopped production attempts retain their partial results. For an interrupted attempt,
+review its error in `/reviews`, correct the cause, and use **Reconcile and close stopped
+attempt**. The application checks all retained research charges, completion journals,
+and accounting snapshots before closing the hold; unknown charges remain blocked.
+Then explicitly start a new preparation attempt. Matching completed research is reused,
+and failed output is never promoted or approved by recovery. No database edits or
+server configuration changes are required for an uncharged endpoint-preflight failure.

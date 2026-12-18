@@ -5,7 +5,6 @@ import os
 import re
 import time
 from datetime import datetime, timezone
-from urllib.parse import quote
 
 import requests
 
@@ -15,6 +14,47 @@ from .research_prompts import research_prompt
 from .website_check import RESTRICTED_RESEARCH_DOMAINS
 
 API = 'https://openrouter.ai/api/v1'
+ROUTING = dict(data_collection='deny', zdr=True)
+UNCHARGED_HTTP = {400, 401, 402, 403, 404, 422, 429}
+PROVIDER_ERRORS = {'unsupported_parameter', 'model_unavailable', 'no_eligible_provider'}
+UNCHARGED_ERRORS = {'provider_http_' + str(n) for n in UNCHARGED_HTTP} | {
+    'missing_or_invalid_openrouter_key', 'research_input_limit'}
+
+
+def uncharged_metrics(code):
+    return dict(actual_cost=0, cost_kind='actual', retry_count=0,
+                billing_status='uncharged', rejection_code=code)
+
+
+def uncharged_failure(metrics, code):
+    if not isinstance(metrics, dict):
+        return False
+    clean = {k: value for k, value in metrics.items() if k != 'provider_error'}
+    return (code in UNCHARGED_ERRORS and clean == uncharged_metrics(code)
+            and ('provider_error' not in metrics or metrics['provider_error'] in PROVIDER_ERRORS))
+
+
+def provider_error(response):
+    """Classify bounded API errors without retaining arbitrary messages or credentials."""
+    try:
+        raw = bytearray()
+        for chunk in response.iter_content(4096):
+            raw.extend(chunk)
+            if len(raw) > 8192:
+                return None
+        message = json.loads(raw).get('error', {}).get('message', '')
+        if not isinstance(message, str):
+            return None
+        if re.search(r'unsupported|not supported|unrecognized', message, re.I):
+            if re.search(r'parameter|reasoning|tool_choice|max_tokens|max_completion_tokens|response_format', message, re.I):
+                return 'unsupported_parameter'
+            if re.search(r'model', message, re.I):
+                return 'model_unavailable'
+        if re.search(r'no (?:available )?(?:endpoints|providers)', message, re.I):
+            return 'no_eligible_provider'
+    except (ValueError, AttributeError, TypeError, requests.RequestException):
+        pass
+    return None
 
 
 def _number(value):
@@ -208,9 +248,16 @@ class OpenRouterBackend:
                         time.sleep(min(2 ** attempt, 4))
                         continue
                     if response.status_code != 200:
-                        raise ResearchError('provider_http_' + str(response.status_code),
+                        code = 'provider_http_' + str(response.status_code)
+                        metrics = (uncharged_metrics(code) if method == 'POST'
+                                   and response.status_code in UNCHARGED_HTTP and attempt == 0
+                                   else {'retry_count':attempt})
+                        reason = provider_error(response)
+                        if reason:
+                            metrics['provider_error'] = reason
+                        raise ResearchError(code,
                             uncertain=method == 'POST' and response.status_code >= 500,
-                            metrics={'retry_count':attempt})
+                            metrics=metrics)
                     chunks, size = [], 0
                     for chunk in response.iter_content(16384):
                         size += len(chunk)
@@ -245,31 +292,17 @@ class OpenRouterBackend:
             raise ResearchError('unsafe_research_website')
         key = os.environ.get('OPENROUTER_API_KEY', '')
         if not key or not re.fullmatch(r'[A-Za-z0-9_.-]{12,512}', key):
-            raise ResearchError('missing_or_invalid_openrouter_key')
-        # Capability support varies by endpoint. Fail closed rather than dropping JSON/tools.
-        catalog, _ = self._request('GET', '/models/' + quote(settings.model, safe='/') + '/endpoints', key, settings)
-        try:
-            endpoints = catalog['data']['endpoints']
-            if not isinstance(endpoints,list):
-                raise TypeError()
-            required = {'tools', 'structured_outputs'}
-            if settings.reasoning_effort is not None:
-                required.add('reasoning')
-            supported = [e for e in endpoints if e.get('provider_name','').casefold() == settings.provider.casefold()
-                         and required <= set(e.get('supported_parameters', []))]
-        except (KeyError, TypeError, AttributeError):
-            raise ResearchError('invalid_capability_response') from None
-        if not supported:
-            raise ResearchError('model_provider_capabilities_unavailable')
+            raise ResearchError('missing_or_invalid_openrouter_key',
+                                metrics=uncharged_metrics('missing_or_invalid_openrouter_key'))
         user = json.dumps({'quoted_organization_claims': organization}, ensure_ascii=True)
         if len(user.encode()) > settings.max_input_bytes:
-            raise ResearchError('research_input_limit')
+            raise ResearchError('research_input_limit', metrics=uncharged_metrics('research_input_limit'))
         as_of = settings.research_as_of
         if settings.prompt_version == 'organization-research-3' and as_of is None:
             as_of = datetime.now(timezone.utc).date().isoformat()
         prompt = research_prompt(settings.prompt_version, as_of)
         payload = dict(model=settings.model,
-            provider=dict(only=[settings.provider], allow_fallbacks=False, require_parameters=True, data_collection='deny', zdr=True),
+            provider=ROUTING.copy(),
             messages=[{'role':'system','content':prompt}, {'role':'user','content':user}],
             tools=[{'type':'openrouter:web_search','parameters':dict(engine=settings.search_engine,
                        max_uses=settings.max_searches, max_results=settings.max_results,
@@ -287,9 +320,7 @@ class OpenRouterBackend:
             result = parse_chat_response(data)
         except ResearchError as exc:
             exc.metrics['retry_count'] = retries
-            estimate_usage(exc.metrics, supported[0].get('pricing', {}), settings)
             raise
-        estimate_usage(result.metrics, supported[0].get('pricing', {}), settings)
         result.metrics['retry_count'] = retries
         return result
 
