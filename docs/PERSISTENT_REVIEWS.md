@@ -20,7 +20,9 @@ operator start → canonical preparation + review intent
 `openai/gpt-4.1-mini`, with the existing OpenAI / Exa settings. The model and
 allowance appear before start. The existing `OPENROUTER_API_KEY` is used.
 Verification, opportunities and outreach retain `openai/gpt-5-mini`, minimal
-reasoning, no tools/retries/fallback and existing routing/privacy controls.
+reasoning, no tools/retries/fallback and existing routing/privacy controls. Each
+shared downstream completion requests up to 8,000 output tokens; reservations
+include that allowance and input/schema overhead within the existing budgets.
 No per-run configuration files or new secrets are needed. Startup, deployment,
 migration and browsing never dispatch model calls.
 

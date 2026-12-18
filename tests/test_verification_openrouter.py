@@ -5,7 +5,8 @@ from unittest.mock import Mock
 import pytest
 
 from nonprofit_leadgen import verification as v
-from nonprofit_leadgen.verification_openrouter import OpenRouterVerifier, MODEL
+from nonprofit_leadgen.verification_openrouter import (OpenRouterVerifier, MODEL,
+    completion_payload, completion_reservation, INPUT_RATE, OUTPUT_RATE)
 from nonprofit_leadgen.research_types import ResearchError
 from test_evidence_verification import target, source
 from test_verification import block_answer
@@ -32,6 +33,8 @@ def test_defaults_privacy_tools_prompt_selection_and_local_citations(tmp_path,mo
     assert rows[0]['status']=='supported' and rows[0]['citations'][0]['quote']==source()['excerpts'][0]
     call=backend._request.call_args;payload=call.args[-1]
     assert call.args[0]=='POST' and call.args[3].retries==0
+    assert call.args[3].max_output_tokens == payload['max_tokens'] == 8000
+    assert metrics['requested_output_tokens'] == 8000
     assert payload['model']==MODEL and payload['reasoning']==dict(effort='minimal',exclude=True)
     assert not {'tools', 'plugins', 'tool_choice'} & payload.keys()
     assert payload['provider']==dict(data_collection='deny',zdr=True)
@@ -117,10 +120,13 @@ def test_default_backend_never_checks_local_runtime(db,tmp_path,monkeypatch):
 
 
 def test_cumulative_journal_survives_new_adapter(tmp_path,monkeypatch):
-    c=client(tmp_path,monkeypatch,budget=.0075)
+    content, _, _ = v.semantic_request([target()], [source()], '2026-12-05')
+    payload = completion_payload(content, v.PROMPT, v.SEMANTIC_SCHEMA)
+    budget = completion_reservation(payload) + .0005
+    c=client(tmp_path,monkeypatch,budget=budget)
     c.verify([target()],[source()],'2026-12-05')
     # Spend plus another conservative reservation no longer fits this ceiling.
-    again=client(tmp_path,monkeypatch,budget=.0075)
+    again=client(tmp_path,monkeypatch,budget=budget)
     with pytest.raises(v.SemanticFailure,match='verification_budget_stopped'):
         again.verify([target()],[source()],'2026-12-05')
     again.transport._request.assert_not_called()
@@ -147,3 +153,11 @@ def test_interruption_records_stop_without_automatic_resume(tmp_path,monkeypatch
     with pytest.raises(v.SemanticFailure,match='prior_request_stopped'):
         again.verify([target()],[source()],'2026-12-05')
     again.transport._request.assert_not_called()
+
+
+@pytest.mark.parametrize('allowance', [3000, 8000])
+def test_reservation_tracks_actual_payload_allowance(allowance):
+    payload = completion_payload('Synthetic public evidence', v.PROMPT, v.SEMANTIC_SCHEMA)
+    payload['max_tokens'] = allowance
+    expected = (len(json.dumps(payload, ensure_ascii=False).encode()) + 1024) * INPUT_RATE + allowance * OUTPUT_RATE
+    assert completion_reservation(payload) == pytest.approx(expected)

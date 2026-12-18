@@ -118,7 +118,8 @@ def test_failure_zero_retries_fixed_checkpoint(harness,monkeypatch):
 
 def test_reservation_stop(harness,monkeypatch):
     factory=Mock(); monkeypatch.setattr(pilot,'OutreachGenerator',factory)
-    monkeypatch.setattr(pilot,'reservation',lambda b:.051)
+    monkeypatch.setattr(pilot,'bundles',lambda d: ([(11,bundle()),(12,bundle())],{}))
+    assert 2 * o.reservation(bundle()) > pilot.CEILING
     with pytest.raises(ValueError,match='reservations_exceed'): pilot.pilot(harness/'over',True)
     factory.assert_not_called()
 
@@ -193,6 +194,8 @@ def test_quality_rejection_settled_continuation(monkeypatch, tmp_path):
 
 
 def test_runner_continues_only_content_rejection(harness, monkeypatch):
+    # Isolate content continuation from the historical pilot's two-cent ceiling.
+    monkeypatch.setattr(pilot,'reservation',lambda b:.001)
     monkeypatch.setattr(pilot,'bundles',lambda d: ([(11,bundle()),(12,bundle())],{}))
     failure = SemanticFailure('draft_quality_rejected',systemic=False); failure.metrics = {}
     client = Mock(); client.generate.side_effect = [failure, {'status':'draft_only'}]

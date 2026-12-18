@@ -42,6 +42,8 @@ A true address alone does not establish an office designation. A publication dat
 is not an event date. Undated activity cannot establish recentness. Reject unrelated
 pages. Select exact supplied document_id/excerpt_index pairs; do not copy quotes
 or invent URLs. Partial support must stay partial; explain missing components.
+Keep explanations factual and concise; cite only relevant blocks and list only
+material limitations. Do not repeat the claim, source text or general disclaimers.
 """
 
 
