@@ -127,63 +127,8 @@ def apply(db, run, form, manifest):
     db.execute('BEGIN IMMEDIATE')
     try:
         row = get_review(db, run)
-        if int(form.get('revision', '-1')) != row['revision']:
-            raise ValueError('stale_review_reload_before_editing')
+        details = apply_action(db, row, form, lambda: guard(manifest, row))
         action = form.get('action')
-        if action not in ('contact_approve', 'contact_reject', 'contact_defer', 'edit',
-                          'draft_approve', 'draft_reject', 'draft_defer', 'reject', 'defer', 'resume'):
-            raise ValueError('invalid_review_action')
-        details = dict(note=form.get('note', '').strip())
-        if len(details['note']) > 1000:
-            raise ValueError('review_note_too_long')
-        if action in ('contact_approve', 'draft_approve'):
-            guard(manifest, row)
-            if row['prospect_status'] != 'pending-review':
-                raise ValueError('resume_prospect_before_approval')
-        if action == 'contact_approve':
-            cid = form.get('candidate_id')
-            if cid not in [c['candidate_id'] for c in approvable_contacts(row['payload'])]:
-                raise ValueError('contact_not_approvable')
-            row.update(contact_id=cid, contact_status='approved', draft_status=(
-                'pending-review' if row['draft_status'] == 'approved' else row['draft_status']))
-            details['candidate_id'] = cid
-        elif action.startswith('contact_'):
-            row.update(contact_id=None, contact_status='rejected' if action.endswith('reject') else 'deferred')
-            if row['draft_status'] == 'approved':
-                row['draft_status'] = 'pending-review'
-        elif action == 'edit':
-            if not row['draft']:
-                raise ValueError('no_valid_draft_to_edit')
-            subject, body = form.get('subject', '').strip(), form.get('body', '').strip()
-            if (not subject or not body or len(subject) > 200 or len(body) > 4000
-                    or any(ord(c) < 32 for c in subject)
-                    or any(ord(c) < 32 and c not in '\n\t\r' for c in body)):
-                raise ValueError('invalid_draft_text')
-            # Same generated/edited separation as the existing viewer. Avoid the
-            # helper's internal commit: this transaction also records the review.
-            db.execute('UPDATE outreach_drafts SET edited_subject=?,edited_body=?,status=\'edited\' WHERE draft_id=?',
-                       (subject, body, row['draft_id']))
-            row['draft_status'] = 'pending-review'
-            details.update(subject=subject, body=body)
-        elif action == 'draft_approve':
-            candidate = next((c for c in approvable_contacts(row['payload'])
-                              if c['candidate_id'] == row['contact_id']), None)
-            if (not row['draft'] or row['draft_status'] != 'pending-review' or row['contact_status'] != 'approved'
-                    or not candidate or candidate['channel']['kind'] != 'email'):
-                raise ValueError('approved_email_contact_and_pending_draft_required')
-            if form.get('review_confirmed') != 'yes':
-                raise ValueError('confirm_evidence_positioning_and_message_review')
-            row['draft_status'] = 'approved'
-            details.update(subject=row['draft']['edited_subject'] or row['draft']['generated_subject'],
-                           body=row['draft']['edited_body'] or row['draft']['generated_body'], candidate_id=row['contact_id'])
-        elif action.startswith('draft_'):
-            if not row['draft']:
-                raise ValueError('no_valid_draft_to_review')
-            row['draft_status'] = 'rejected' if action.endswith('reject') else 'deferred'
-        else:
-            row['prospect_status'] = {'reject': 'rejected', 'defer': 'deferred', 'resume': 'pending-review'}[action]
-            if row['draft_status'] == 'approved':
-                row['draft_status'] = 'pending-review'
         db.execute(f'''UPDATE {review_table(db)} SET contact_id=?,contact_status=?,draft_status=?,
             prospect_status=?,revision=revision+1 WHERE run_id=?''',
             (row['contact_id'], row['contact_status'], row['draft_status'], row['prospect_status'], run))
@@ -253,3 +198,65 @@ def register(app, directory):
             return render_template('prospect_review.html', row=read(run), csrf_token=app.config['DRAFT_CSRF_TOKEN'],
                 candidates=approvable_contacts(read(run)['payload']), error='Review not saved. Reload and check the contact, draft and current holds.'), 409
         return redirect(url_for('prospect_review', run=run), code=303)
+
+
+def apply_action(db, row, form, approval_guard):
+    """Shared atomic action logic; caller owns persistence and transaction."""
+    if int(form.get('revision', '-1')) != row['revision']:
+        raise ValueError('stale_review_reload_before_editing')
+    action = form.get('action')
+    if action not in ('contact_approve', 'contact_reject', 'contact_defer', 'edit',
+                      'draft_approve', 'draft_reject', 'draft_defer', 'reject', 'defer', 'resume'):
+        raise ValueError('invalid_review_action')
+    details = dict(note=form.get('note', '').strip())
+    if len(details['note']) > 1000:
+        raise ValueError('review_note_too_long')
+    if action in ('contact_approve', 'draft_approve'):
+        approval_guard()
+        if row['prospect_status'] != 'pending-review':
+            raise ValueError('resume_prospect_before_approval')
+    if action == 'contact_approve':
+        cid = form.get('candidate_id')
+        if cid not in [c['candidate_id'] for c in approvable_contacts(row['payload'])]:
+            raise ValueError('contact_not_approvable')
+        row.update(contact_id=cid, contact_status='approved', draft_status=(
+            'pending-review' if row['draft_status'] == 'approved' else row['draft_status']))
+        details['candidate_id'] = cid
+    elif action.startswith('contact_'):
+        row.update(contact_id=None, contact_status='rejected' if action.endswith('reject') else 'deferred')
+        if row['draft_status'] == 'approved':
+            row['draft_status'] = 'pending-review'
+    elif action == 'edit':
+        if not row['draft']:
+            raise ValueError('no_valid_draft_to_edit')
+        subject, body = form.get('subject', '').strip(), form.get('body', '').strip()
+        if (not subject or not body or len(subject) > 200 or len(body) > 4000
+                or any(ord(c) < 32 for c in subject)
+                or any(ord(c) < 32 and c not in '\n\t\r' for c in body)):
+            raise ValueError('invalid_draft_text')
+        # Same generated/edited separation as the existing viewer. Avoid the
+        # helper's internal commit: this transaction also records the review.
+        db.execute('UPDATE outreach_drafts SET edited_subject=?,edited_body=?,status=\'edited\' WHERE draft_id=?',
+                   (subject, body, row['draft_id']))
+        row['draft_status'] = 'pending-review'
+        details.update(subject=subject, body=body)
+    elif action == 'draft_approve':
+        candidate = next((c for c in approvable_contacts(row['payload'])
+                          if c['candidate_id'] == row['contact_id']), None)
+        if (not row['draft'] or row['draft_status'] != 'pending-review' or row['contact_status'] != 'approved'
+                or not candidate or candidate['channel']['kind'] != 'email'):
+            raise ValueError('approved_email_contact_and_pending_draft_required')
+        if form.get('review_confirmed') != 'yes':
+            raise ValueError('confirm_evidence_positioning_and_message_review')
+        row['draft_status'] = 'approved'
+        details.update(subject=row['draft']['edited_subject'] or row['draft']['generated_subject'],
+                       body=row['draft']['edited_body'] or row['draft']['generated_body'], candidate_id=row['contact_id'])
+    elif action.startswith('draft_'):
+        if not row['draft']:
+            raise ValueError('no_valid_draft_to_review')
+        row['draft_status'] = 'rejected' if action.endswith('reject') else 'deferred'
+    else:
+        row['prospect_status'] = {'reject': 'rejected', 'defer': 'deferred', 'resume': 'pending-review'}[action]
+        if row['draft_status'] == 'approved':
+            row['draft_status'] = 'pending-review'
+    return details

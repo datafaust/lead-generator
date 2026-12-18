@@ -1,3 +1,18 @@
+## Production preparation and human review — issue #26 (2026-12-18)
+
+Normal `/reviews` and eligible organization pages now start one bounded canonical
+preparation attempt. Existing M3–M8 research, source acquisition, verification,
+contact ranking, opportunity and outreach stages are reused. Schema 7 retains
+stage results, failures and provenance; each explicit start has a $0.50 allowance
+and all-history accounting. No paid startup/browsing or automatic retries.
+
+Human contact acceptance, draft edits, approval/defer/reject, revision checks and
+review history operate on genuine canonical packets. Approved text copying checks
+current draft/recipient/evidence/eligibility/accounting. Synthetic safeguards remain.
+No migration, historical workspace or new service is required. Validation uses
+simulated providers; no live pilot, production access, sending or deployment.
+See [production review workflow](docs/PERSISTENT_REVIEWS.md).
+
 ## Persistent prospect inspection — issue #24 (2026-12-18)
 
 Normal schema-7 startup now exposes `/reviews` and canonical record details in

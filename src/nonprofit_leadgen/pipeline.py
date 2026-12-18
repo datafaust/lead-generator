@@ -268,30 +268,9 @@ def execute(directory, campaign, settings, *, limit=10, organization_ids=None,
                                     if reports[0].get('status') != 'completed':
                                         raise v.SemanticFailure('research_insufficient_evidence', systemic=False)
                                     value = dict(run_id=reports[0]['run_id'])
-                            elif stage == 'verification':
-                                value = v.verify_research_run(db, run, directory=directory / 'verification',
-                                    documents=documents, approved_urls=None if acquire else [], semantic=True,
-                                    semantic_client=semantic_client, semantic_budget=completion_budget)
-                                if value.get('semantic_stop') or value['status'] in ('failed', 'interrupted'):
-                                    raise ValueError('verification_systemic_stop')
-                                if any(v.checks.INJECTION.search(q) for d in value['sources'] for q in d['excerpts']):
-                                    raise ValueError('suspicious_source_instructions')
-                            elif stage == 'contacts':
-                                dossier = json.loads(db.execute('SELECT dossier_json FROM research_runs WHERE run_id=?', (run,)).fetchone()[0])
-                                value = contacts(prior['verification'], oid, run, dossier['organization_identity'], name)
-                            elif stage == 'opportunities':
-                                evidence = findings(prior['verification'], name)
-                                value = (opportunity_client.analyze(evidence) if evidence['claims'] else
-                                         dict(answer=dict(opportunities=[]), outcome='insufficient_evidence'))
-                            elif stage == 'outreach':
-                                opportunities = prior['opportunities']['answer']['opportunities']
-                                if not opportunities or not prior['contacts']['recommended_candidate_id']:
-                                    value = dict(status='abstained', abstention_reason='No suitable contact or supported opportunity.')
-                                else:
-                                    value = outreach_client.generate(dict(evidence=findings(prior['verification'], name),
-                                        topic=opportunities[0]['hypothesis'], opportunity_reference=f'run{run}:opportunity:1',
-                                        corrections=['This is an unreviewed hypothesis, not an established problem. Ask whether existing tools already address this workflow; do not propose implementation before discovery.'],
-                                        contact_readiness='pending_explicit_human_approval'))
+                            elif stage in ('verification', 'contacts', 'opportunities', 'outreach'):
+                                value = stage_result(db, stage, prior, run, oid, name, directory / 'verification',
+                                    documents, acquire, semantic_client, opportunity_client, outreach_client, completion_budget)
                             else:
                                 payload = dict(organization_id=oid, name=name, findings=findings(prior['verification'], name),
                                     restrictions=findings(prior['verification'], name)['restrictions'], contacts=prior['contacts'],
@@ -422,3 +401,33 @@ def guard(manifest, row):
         if not allowed:
             raise ValueError('source_eligibility_hold')
     return total
+
+
+def stage_result(db, stage, prior, run, oid, name, verification_directory, documents, acquire,
+                 semantic_client, opportunity_client, outreach_client, completion_budget):
+    """Shared M8 stages for isolated evaluation and canonical preparation."""
+    if stage == 'verification':
+        value = v.verify_research_run(db, run, directory=verification_directory,
+            documents=documents, approved_urls=None if acquire else [], semantic=True,
+            semantic_client=semantic_client, semantic_budget=completion_budget)
+        if value.get('semantic_stop') or value['status'] in ('failed', 'interrupted'):
+            raise ValueError('verification_systemic_stop')
+        if any(v.checks.INJECTION.search(q) for d in value['sources'] for q in d['excerpts']):
+            raise ValueError('suspicious_source_instructions')
+    elif stage == 'contacts':
+        dossier = json.loads(db.execute('SELECT dossier_json FROM research_runs WHERE run_id=?', (run,)).fetchone()[0])
+        value = contacts(prior['verification'], oid, run, dossier['organization_identity'], name)
+    elif stage == 'opportunities':
+        evidence = findings(prior['verification'], name)
+        value = (opportunity_client.analyze(evidence) if evidence['claims'] else
+                 dict(answer=dict(opportunities=[]), outcome='insufficient_evidence'))
+    elif stage == 'outreach':
+        opportunities = prior['opportunities']['answer']['opportunities']
+        if not opportunities or not prior['contacts']['recommended_candidate_id']:
+            value = dict(status='abstained', abstention_reason='No suitable contact or supported opportunity.')
+        else:
+            value = outreach_client.generate(dict(evidence=findings(prior['verification'], name),
+                topic=opportunities[0]['hypothesis'], opportunity_reference=f'run{run}:opportunity:1',
+                corrections=['This is an unreviewed hypothesis, not an established problem. Ask whether existing tools already address this workflow; do not propose implementation before discovery.'],
+                contact_readiness='pending_explicit_human_approval'))
+    return value

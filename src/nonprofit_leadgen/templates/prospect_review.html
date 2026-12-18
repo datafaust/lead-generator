@@ -4,9 +4,9 @@
 {% macro citations(refs) %}{% for ref in refs %}<blockquote>{{ ref.quote }}<br>{% if ref.source_url|website_href %}<a href="{{ ref.source_url|website_href }}" rel="noreferrer">{{ ref.source_url }}</a>{% endif %} · {{ ref.document_id }} / block {{ ref.excerpt_index }}</blockquote>{% endfor %}{% endmacro %}
 {% from 'review_values.html' import values %}
 {% block content %}
-<a href="{{ url_for('review_queue') }}">← Review queue</a>
+<a href="{{ url_for('persistent_review_queue') if canonical else url_for('review_queue') }}">← Review queue</a>
 <h1>{{ row.payload.name }}</h1>
-<p>Evaluation only · Review: <strong>{{ row.prospect_status }}</strong> · Contact: <strong>{{ row.contact_status }}</strong> · Draft: <strong>{{ row.draft_status }}</strong></p>
+<p>{{ 'Canonical preparation · no sending' if canonical else 'Evaluation only' }} · Review: <strong>{{ row.prospect_status }}</strong> · Contact: <strong>{{ row.contact_status }}</strong> · Draft: <strong>{{ row.draft_status }}</strong></p>
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
 {% if row.hold %}<p role="alert">{{ row.hold }}</p>{% endif %}
 <p>Research originally {{ row.payload.original_research_status }}; identity {{ row.payload.identity_status }}. Source publication is evidence, not proof of current need, authority or deliverability.</p>
@@ -20,7 +20,7 @@
 {% for quality in row.payload.quality_reviews if quality.stage == 'opportunity' %}{{ values(quality) }}{% endfor %}
 {% if row.payload.opportunity %}{% for opportunity in row.payload.opportunity.answer.opportunities %}<details><summary>{{ opportunity.title }}</summary>{{ values(opportunity) }}</details>{% else %}<p>No opportunity identified.</p>{% endfor %}{% endif %}
 <h2>Contact candidates · {{ row.contact_status }}</h2>
-<p>Approval is for this evaluation workspace only. Roles do not establish purchasing authority. No inferred person/mailbox association is accepted.</p>
+<p>{{ 'Contact acceptance is recorded with its source in the canonical database.' if canonical else 'Approval is for this evaluation workspace only.' }} Roles do not establish purchasing authority. No inferred person/mailbox association is accepted.</p>
 {% for candidate in row.payload.contacts.candidates %}<details {% if candidate.candidate_id == row.contact_id %}open{% endif %}><summary>{{ candidate.candidate_id }} · {{ candidate.name or 'Organizational channel' }}{% if candidate.channel %} · {{ candidate.channel.value }}{% endif %}{% if candidate.candidate_id == row.contact_id %} · approved{% endif %}</summary>{{ values(candidate) }}
 {% for ref in candidate.channel_refs %}{% for document in row.payload.contacts.documents if document.document_id == ref.document_id %}<p>Source: {% if document.url|website_href %}<a href="{{ document.url|website_href }}" rel="noreferrer">{{ document.url }}</a>{% endif %} · {{ document.retrieved_at }}</p>{% endfor %}{% endfor %}</details>{% else %}<p>Missing candidates.</p>{% endfor %}
 <form method="post">{{ fields() }}{% if candidates %}<label>Candidate <select name="candidate_id">{% for candidate in candidates %}<option value="{{ candidate.candidate_id }}">{{ candidate.channel.kind }} · {{ candidate.channel.value }}</option>{% endfor %}</select></label><button name="action" value="contact_approve" {% if row.hold %}disabled{% endif %}>Explicitly approve contact</button>{% endif %}<button name="action" value="contact_reject">Reject contact</button> <button name="action" value="contact_defer">Defer contact</button></form>
@@ -35,7 +35,7 @@
 <p>Save changes before approving. Any edit clears draft approval.</p>
 <form method="post">{{ fields() }}<label><input type="checkbox" name="review_confirmed" value="yes" required> I reviewed the saved text, evidence, restrictions, sender claims and recipient for this individual message.</label><button name="action" value="draft_approve" {% if row.hold or row.contact_status != 'approved' %}disabled{% endif %}>Approve saved draft</button></form>
 <form method="post">{{ fields() }}<button name="action" value="draft_reject">Reject draft</button> <button name="action" value="draft_defer">Defer draft</button></form>
-<button id="copy-draft" type="button">Copy subject and body</button><span id="copy-status" role="status"></span>
+{% if canonical %}{% if row.prospect_status == 'approved' and row.draft_status == 'approved' and not row.hold %}<a href="{{ url_for('approved_copy', review_id=row.prospect_review_id) }}">Open approved text to copy</a>{% endif %}{% else %}<button id="copy-draft" type="button">Copy subject and body</button><span id="copy-status" role="status"></span>{% endif %}
 <p>Copying is for manual use and does not authorize sending. Confirm recipient, deliverability and applicable outreach requirements separately.</p>
 {% else %}<p>No editable accepted model draft. {{ row.payload.outreach.abstention_reason if row.payload.outreach else 'Missing outreach result.' }}</p>{% endif %}
 <details><summary>Original model result · unchanged · {{ row.payload.outreach.status if row.payload.outreach else 'missing' }}</summary><pre class="review-text">{{ row.payload.outreach|tojson(indent=2) }}</pre></details>

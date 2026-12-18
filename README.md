@@ -581,7 +581,11 @@ baseline; port publication follows a durable readiness-checked decision. Recover
 checks the complete configuration input set. Backup/rehearsal use private disk
 scratch with capacity checks before web shutdown. Tailscale configuration is retained.
 
-Persistent schema-7 prospect inspection is available in normal navigation at
-`/reviews`, including retained synthetic packets and linked drafts. See
+Production prospect preparation and human review are available in normal navigation at
+`/reviews` and from eligible organization pages. Explicit starts prepare one prospect
+with a $0.50 allowance, using existing OpenRouter credentials and configured research
+model (default `openai/gpt-4.1-mini`). Saved evidence, contacts and drafts support
+human editing, approval/defer/reject, review history and approved text copying.
+Synthetic packets remain inspection only; no email is sent. See
 [Persistent prospect reviews](docs/PERSISTENT_REVIEWS.md) for behavior, safeguards
 and the read-only interaction limits.

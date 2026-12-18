@@ -1,74 +1,93 @@
-# Persistent prospect inspection
+# Production prospect preparation and review
 
-Normal application startup includes **Prospect reviews** in navigation at `/reviews`.
-It reads `prospect_reviews` and `preparation_runs` from the configured canonical
-schema-7 database. `/reviews/<prospect_review_id>` shows organization information,
-stored review/preparation status, retained evidence, unaccepted contact candidates,
-opportunity hypotheses, notes, provenance and associated drafts. Research and
-contact records are shown only when their organization association matches.
-Missing optional links or packet fields remain inspectable; an empty database
-shows an empty queue. The status filter uses canonical review status.
+Normal application startup exposes `/reviews`. Open an existing organization's
+page and start bounded preparation under an eligible campaign, or select a
+prospect from the queue's top 30 eligible choices. Start authorizes **one prospect
+and one attempt**. Each attempt reserves up to $0.25 for research and shares a
+$0.25 allowance across verification, opportunities and outreach, within $0.50
+total. These are local dispatch controls; an in-flight provider charge may exceed
+its reservation. No email is sent.
 
-Synthetic packets and their drafts carry **SYNTHETIC / DO NOT SEND** warnings on
-queue, detail, saved-draft history and selected-draft pages. Their source material
-is fabricated, their candidates remain unaccepted, and their opportunities remain
-hypotheses. A stored status never establishes permission to send. The ordinary
-draft editor also rejects synthetic draft edits on the server; it offers no copy
-button for those drafts. Fixture markers on either the packet or preparation
-batch, and the existing fixture draft model/warning, retain these restrictions.
-No records are seeded, regenerated, migrated or updated by inspection.
+```text
+operator start → canonical preparation + review intent
+  → applicable saved research OR bounded OpenRouter / hosted Exa research
+  → bounded source acquisition + tool-free verification
+  → local contact ranking → opportunity hypotheses → personalized draft
+  → /reviews: accept contact, edit, approve/defer/reject → approved text to copy
+```
 
-## Interaction limits
+`OPENROUTER_MODEL` selects research; if absent, the application uses
+`openai/gpt-4.1-mini`, with the existing OpenAI / Exa settings. The model and
+allowance appear before start. The existing `OPENROUTER_API_KEY` is used.
+Verification, opportunities and outreach retain `openai/gpt-5-mini`, minimal
+reasoning, no tools/retries/fallback and existing routing/privacy controls.
+No per-run configuration files or new secrets are needed. Startup, deployment,
+migration and browsing never dispatch model calls.
 
-The canonical view is read-only: POST requests cannot approve contacts or drafts,
-edit packets, or reject/defer/resume reviews. These actions need separate work to
-define canonical authorization, exact-revision approval, eligibility and financial
-checks, contact acceptance, and durable history. M7 workspace guards and event
-history do not provide those semantics for canonical records. No email sending
-is implemented. Existing normal organization workflows remain available; they do
-not accept the packet's invented contacts or authorize its draft.
+Preparation runs serially in the existing Flask worker's request thread, with a
+nonblocking file lock preventing concurrent preparations. It may take several
+minutes; other threads serve saved results. Do not resubmit a slow request.
+Reload `/reviews` to inspect progress. Stale start forms cannot create duplicate
+attempts. A later attempt requires a fresh explicit start, reuses applicable
+completed research and retains every earlier packet. No batch scheduler or
+separate queue is introduced.
 
-The isolated `/review` workflow, its manifest, approval guards, events and write
-restrictions remain separate and unchanged. See [isolated review recovery](REVIEW_RECOVERY.md).
+## Persistence and review
 
-## Release compatibility and validation
+Schema 7 remains unchanged. `preparation_runs` holds settings, accounting
+provenance and status; `prospect_reviews` holds stage outputs, hashes, partial
+failures, review revisions and history in its existing JSON field. Research and
+drafts use their existing canonical tables. Completion billing journals and
+verification receipts live beside the database in `<database>.preparation/` on
+the existing persistent state volume. Preserve this directory with database
+backups; losing or modifying accounting/evidence files causes a hold. Historical
+isolated accounting scopes are not silently converted into production scopes.
 
-This feature retains schema 7 and uses the existing Flask factory and package
-layout. The existing automatic build/publish/deployment process includes the new
-Python module and templates alongside the existing styles and scripts. With the
-current production settings (`LEAD_GENERATOR_REVIEW_DIRECTORY=""` and
-`LEAD_GENERATOR_OLLAMA_ENABLED=false`), the application reads already-present
-canonical records at startup. No SSH, migration, feature flag, configuration
-change, copying, seeding or manual restart is part of enabling this view after
-an approved release.
+Every dispatch reconciles all research and completion history, checks prior
+journal snapshots, current identity and eligibility, and the attempt's remaining
+allowance. Unknown costs, unsettled reservations, overruns and interrupted or
+systemic failures stop further dispatch. An interrupted attempt can be explicitly closed from its partial review after
+human confirmation and successful all-history reconciliation, under the same lock.
+Active work cannot be closed; no charges are released or rewritten. Unknown or
+unsettled charges must first use existing accounting recovery. Closing only makes
+a later operator start possible; it never dispatches or retries.
+Original evidence and model output stay
+unchanged. Ordinary content failures and abstentions remain visible; missing
+contact/opportunity/evidence never forces a message. Partial packets can be
+deferred or rejected and show the stopped stage. They cannot authorize outreach.
 
-`tests/test_persistent_reviews.py` uses disposable schema-7 synthetic fixtures to
-exercise ordinary WSGI startup/restart, all five linked drafts, missing data,
-escaping, unsafe links, organization association, and crafted write rejection.
-The existing `scripts/smoke-docker.sh`, run by CI against the packaged image,
-now prepares disposable fixtures before normal Gunicorn startup and verifies
-queue/details/drafts, warnings, rejected writes, assets and persistence after
-container recreation. This test setup never targets operational state.
+On a completed genuine packet, explicitly accept a supported recommended general
+inquiry contact, save human edits, then confirm evidence, positioning, recipient
+and saved text before approving. Acceptance records an organization-scoped
+canonical contact observation; it does not establish deliverability or buying
+authority. Approval binds the exact saved draft, recipient and evidence. Edits or
+contact/prospect decisions clear approval. Stale review forms fail without writes.
+Prepared drafts opened in the ordinary viewer link back to their canonical review
+for editing. Only a currently valid approval offers the text-copy endpoint; that
+endpoint rechecks evidence, eligibility and accounting without provider calls.
 
-Local validation for issue #24: full socket-blocked suite **1,303 passed,
-18 skipped** for unavailable private historical artifacts, with one existing
-pytest deprecation warning. The wheel built successfully; an installed-wheel
-rehearsal outside the checkout served five existing packets and drafts across two
-normal WSGI startups with styles/scripts and unchanged database bytes. Docker
-smoke execution was unavailable locally because no Docker daemon socket exists;
-current-head CI must run the container checks. No production access or deployment
-was performed.
+Synthetic packets remain conspicuously **SYNTHETIC / DO NOT SEND** and cannot be
+edited, approved, accepted or copied as actionable text, including through direct
+requests. Older packets remain inspectable without being promoted to genuine
+production output. Existing isolated `/review` behavior remains available.
+
+## Delivery and validation
+
+Normal CI/CD packages the modules/templates and uses the existing writable state
+volume and configured credentials. No schema migration, feature flag, manual
+initialization, historical artifact or operational data access is needed.
+Tests use disposable databases and simulated providers, including normal WSGI
+startup, stage persistence, human actions, reuse/retry, abstention, partial failure,
+spending stops, stale requests, synthetic safeguards and existing functionality.
+The Docker smoke checks packaged synthetic inspection and direct write rejection.
+No integrated live pilot or production deployment is claimed.
 
 ## Security review
 
-- Data in/out: local canonical records rendered to the existing operator browser;
-  no providers, email, new services or external data transfer.
-- Threats reviewed: stored content is untrusted, Jinja escaping is preserved,
-  clickable source links use the existing HTTP(S) URL filter, SQL identities are
-  bound, and linked records are scoped to their organization. Canonical review
-  routes accept no writes, and synthetic draft edits are rejected server-side.
-- Approval needed: none for local implementation/testing; owner approval and
-  merge remain required for release. Operational state was not accessed.
-- Residual risk: this uses the existing trusted-operator access boundary. Displayed
-  research, contacts and hypotheses still require human judgment; synthetic
-  material must never be used for outreach.
+Only existing allowlisted public identity, bounded public claims/excerpts and
+approved QTB context reach existing OpenRouter/OpenAI/Exa infrastructure. Stored
+and source/model content stays untrusted: existing schema validation, source
+acquisition restrictions, Jinja escaping, safe links, parameterized SQL, origin and
+CSRF checks remain in force. No sending capability is added. Owner merge is
+required for release; humans must assess research quality, recipient suitability
+and each message. Local tests do not establish live-provider factual quality.
