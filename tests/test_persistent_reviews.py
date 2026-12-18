@@ -63,7 +63,7 @@ def test_crafted_writes_cannot_approve_or_change_fixture(persistent, action):
     client = app.test_client()
     form = dict(csrf_token=app.config['DRAFT_CSRF_TOKEN'], action=action,
                 revision=0, review_confirmed='yes', subject='Remove warnings', body='Send me')
-    assert client.post('/reviews/1', data=form).status_code == 405
+    assert client.post('/reviews/1', data=form).status_code == 409
     assert client.post('/reviews', data=form).status_code == 405
     assert client.post('/review/1', data=form).status_code == 404
     assert client.post(f'/leads/{ids[0]}/drafts/1/edit', data=form).status_code == 403

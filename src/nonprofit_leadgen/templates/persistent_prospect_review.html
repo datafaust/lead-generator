@@ -6,10 +6,15 @@
 <a href="{{ url_for('persistent_review_queue') }}">← Review queue</a>
 <h1>{{ row.name or row.organization_id }}</h1>
 {% if row.synthetic %}<p class="form-error" role="alert"><strong>{{ synthetic_warning }}</strong></p>{% endif %}
-<p>Inspection only · no sending. Contact acceptance, draft editing, approval, rejection and deferral require separate canonical workflow support. Stored status does not authorize outreach.</p>
+<p>Retained packet · no sending. Incomplete, synthetic and historical packets are inspection only. Genuine completed preparation offers contact acceptance, draft editing and human review controls.</p>
 <p>Review #{{ row.prospect_review_id }}: <strong>{{ row.status }}</strong> · Preparation #{{ row.preparation_run_id }}: <strong>{{ row.preparation_status or 'missing' }}</strong></p>
 <p>Created {{ row.created_at }} · Updated {{ row.updated_at }} · Reviewed {{ row.reviewed_at or 'Not reviewed' }}</p>
 <p>{{ row.notes }}</p>
+{% if partial_review %}<p>Current stage: {{ row.details.active_stage or 'none' }}</p>
+{% if row.details.failure %}<p role="alert">Preparation stopped at {{ row.details.failure.stage }}: {{ row.details.failure.code }}. {{ 'A systemic hold requires reconciliation using existing recovery tools before further dispatch.' if row.details.failure.systemic else 'This result is retained; a new attempt requires an explicit start.' }}</p>{% endif %}
+{% if row.preparation_status != 'running' %}<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="revision" value="{{ row.details.revision }}"><label>Note <input name="note" maxlength="1000"></label><button name="action" value="defer">Defer prospect</button> <button name="action" value="reject">Reject prospect</button> <button name="action" value="resume">Resume review</button></form>{% endif %}
+{% if row.preparation_status in ('running','interrupted') %}<form method="post" action="{{ url_for('reconcile_preparation', review_id=row.prospect_review_id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="revision" value="{{ row.details.revision }}"><label><input type="checkbox" name="review_confirmed" value="yes" required> I reviewed the retained failure and corrected its cause. Close the hold only if all charges reconcile; do not retry.</label><button>Reconcile and close stopped attempt</button></form>{% endif %}
+<details><summary>Human review history</summary>{% for event in row.details.events %}<p>{{ event.recorded_at }} · {{ event.action }}</p><pre>{{ event.details_json }}</pre>{% else %}<p>No review actions.</p>{% endfor %}</details>{% endif %}
 <section class="panel"><h2>Organization / business</h2>
 {% if row.organization %}<a href="{{ url_for('detail', lead_id=row.organization_id) }}">Open organization</a>
 <p>{% if row.organization.website|website_href %}<a href="{{ row.organization.website|website_href }}" rel="noreferrer">{{ row.organization.website }}</a>{% endif %}</p>{{ values(row.organization) }}{% else %}<p>Missing organization.</p>{% endif %}</section>

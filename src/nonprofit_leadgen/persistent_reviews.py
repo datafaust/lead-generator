@@ -1,8 +1,9 @@
-"""Read-only inspection of canonical schema-7 reviews, separate from M7 guards."""
+"""Canonical preparation inspection and human review, with synthetic safeguards."""
 import json
 from contextlib import closing
 
 from .migrations import read_only
+from .storage import connect
 from .synthetic_reviews import VERSION, WARNING
 
 STATES = ('pending-review', 'approved', 'rejected', 'deferred')
@@ -32,6 +33,12 @@ def synthetic_draft(db, draft):
                                    (draft['draft_id'],)))
 
 
+def draft_review_id(db, draft_id, organization_id):
+    row = db.execute('SELECT prospect_review_id FROM prospect_reviews WHERE draft_id=? AND organization_id=? ORDER BY prospect_review_id DESC LIMIT 1',
+                     (draft_id, organization_id)).fetchone()
+    return row[0] if row else None
+
+
 QUEUE_SQL = '''SELECT r.*,o.name,p.status AS preparation_status,p.campaign_id,
     p.campaign_version,p.settings_json FROM prospect_reviews r
     LEFT JOIN organizations o USING(organization_id)
@@ -53,7 +60,8 @@ def linked_record(db, table, key, value, organization_id):
 
 
 def register(app):
-    from flask import abort, render_template, request
+    from flask import abort, render_template, request, redirect, url_for, Response
+    from . import preparation, review
 
     @app.get('/reviews')
     def persistent_review_queue():
@@ -63,8 +71,17 @@ def register(app):
         with closing(read_only(app.config['LEAD_DB_PATH'])) as db:
             rows = [review_row(r) for r in db.execute(QUEUE_SQL + '''
                 WHERE (?='' OR r.status=?) ORDER BY r.prospect_review_id DESC''', (status, status))]
+            campaign = request.args.get('campaign', 'business_paid')
+            candidates = []
+            if db.execute('SELECT 1 FROM campaigns WHERE campaign_id=?', (campaign,)).fetchone():
+                for oid in preparation.pipeline.selection(db, campaign, preparation.settings(), 30):
+                    org = db.execute('SELECT name FROM organizations WHERE organization_id=?', (oid,)).fetchone()
+                    latest = db.execute('SELECT max(prospect_review_id) FROM prospect_reviews WHERE organization_id=?', (oid,)).fetchone()[0] or 0
+                    candidates.append(dict(organization_id=oid, name=org[0], latest=latest))
+            campaigns = [r[0] for r in db.execute('SELECT DISTINCT campaign_id FROM campaigns')]
         return render_template('persistent_review_queue.html', rows=rows, states=STATES,
-                               selected=status, synthetic_warning=WARNING)
+                               selected=status, synthetic_warning=WARNING, candidates=candidates, campaign=campaign, campaigns=campaigns,
+                               csrf_token=app.config['DRAFT_CSRF_TOKEN'], preparation_settings=preparation.settings())
 
     @app.get('/reviews/<int:review_id>')
     def persistent_prospect_review(review_id):
@@ -91,4 +108,156 @@ def register(app):
             row['contact'] = dict(contact) if contact else None
             if row['draft'] and synthetic_draft(db, row['draft']):
                 row['synthetic'] = True
-        return render_template('persistent_prospect_review.html', row=row, synthetic_warning=WARNING)
+            active = actionable(db, row)
+        if active is not None:
+            return render_template('prospect_review.html', row=active, canonical=True,
+                candidates=review.approvable_contacts(active['payload']), csrf_token=app.config['DRAFT_CSRF_TOKEN'])
+        return render_template('persistent_prospect_review.html', row=row, synthetic_warning=WARNING,
+            csrf_token=app.config['DRAFT_CSRF_TOKEN'], partial_review=(not row['synthetic'] and row['details'].get('generator') == 'production-preparation-1'))
+
+
+    @app.post('/reviews/prepare')
+    def prepare_prospect():
+        try:
+            rid = preparation.execute(app.config['LEAD_DB_PATH'], request.form.get('organization_id', ''),
+                request.form.get('campaign', ''), expected_attempt=int(request.form.get('expected_attempt', '-1')),
+                **app.config.get('PREPARATION_DEPENDENCIES', {}))
+        except (ValueError, OSError, TypeError):
+            return 'Preparation not started. Reload; check eligibility, prior attempts and accounting holds.', 409
+        return redirect(url_for('persistent_prospect_review', review_id=rid), code=303)
+
+    @app.post('/reviews/<int:review_id>')
+    def persistent_review_action(review_id):
+        try:
+            with closing(connect(app.config['LEAD_DB_PATH'])) as db:
+                apply(db, review_id, request.form)
+        except LookupError:
+            abort(404)
+        except (ValueError, OSError, KeyError, TypeError):
+            return 'Review not saved. Reload and check the saved revision, evidence, contact and current holds.', 409
+        return redirect(url_for('persistent_prospect_review', review_id=review_id), code=303)
+
+    @app.post('/reviews/<int:review_id>/reconcile')
+    def reconcile_preparation(review_id):
+        if request.form.get('review_confirmed') != 'yes':
+            abort(409)
+        try:
+            preparation.close_interrupted(app.config['LEAD_DB_PATH'], review_id, int(request.form.get('revision', '-1')))
+        except (ValueError, OSError, KeyError, TypeError):
+            return 'Stop retained. Accounting must reconcile and active preparation must finish before closing this hold.', 409
+        return redirect(url_for('persistent_prospect_review', review_id=review_id), code=303)
+
+    @app.get('/reviews/<int:review_id>/copy')
+    def approved_copy(review_id):
+        with closing(read_only(app.config['LEAD_DB_PATH'])) as db:
+            record = db.execute(QUEUE_SQL + ' WHERE r.prospect_review_id=?', (review_id,)).fetchone()
+            if not record:
+                abort(404)
+            row = review_row(record)
+            row['draft'] = linked_record(db, 'outreach_drafts', 'draft_id', row['draft_id'], row['organization_id'])
+            if row['draft'] and synthetic_draft(db, row['draft']):
+                row['synthetic'] = True
+            active = actionable(db, row)
+            if not active or active['hold'] or row['status'] != 'approved' or not approval_matches(row, row['details']):
+                abort(409)
+            approval = row['details']['approval']
+            return Response('Subject: ' + approval['subject'] + '\n\n' + approval['body'], mimetype='text/plain',
+                            headers={'Cache-Control': 'no-store'})
+
+
+def actionable(db, row):
+    """Adapt a genuine canonical packet to the shared human review controls."""
+    from . import preparation
+    from .research_identity import digest
+    packet = row['details']
+    if row['synthetic'] or packet.get('generator') != preparation.VERSION or not packet.get('payload'):
+        return None
+    if digest(packet['payload']) != packet.get('payload_sha256'):
+        return None
+    result = dict(row, payload=packet['payload'], revision=packet['revision'],
+                  contact_id=packet['candidate_id'], contact_status=packet['contact_status'],
+                  draft_status=packet['draft_status'], prospect_status=row['status'], events=packet['events'])
+    try:
+        preparation.guard(db, row, packet)
+        result['hold'] = None
+    except (ValueError, OSError, KeyError, TypeError):
+        result['hold'] = 'Current evidence, eligibility or accounting hold; approval and copying unavailable.'
+    if row['status'] == 'approved' and not approval_matches(row, packet):
+        result.update(draft_status='pending-review', prospect_status='pending-review')
+    return result
+
+
+def approval_matches(row, packet):
+    from .research_identity import digest
+    draft = row['draft']
+    return bool(draft and packet.get('approval') == dict(
+        subject=draft['edited_subject'] if draft['edited_subject'] is not None else draft['generated_subject'],
+        body=draft['edited_body'] if draft['edited_body'] is not None else draft['generated_body'],
+        candidate_id=packet['candidate_id'], contact_id=row['contact_id'],
+        payload_sha256=digest(packet['payload']), draft_id=row['draft_id']))
+
+
+def apply(db, review_id, form):
+    from . import preparation, review
+    from .contacts import observe_contact
+    from .research import encoded
+    from .verification import now
+    db.execute('BEGIN IMMEDIATE')
+    try:
+        record = db.execute(QUEUE_SQL + ' WHERE r.prospect_review_id=?', (review_id,)).fetchone()
+        if not record:
+            raise LookupError('review_not_found')
+        row = review_row(record)
+        row['draft'] = linked_record(db, 'outreach_drafts', 'draft_id', row['draft_id'], row['organization_id'])
+        if row['draft'] and synthetic_draft(db, row['draft']):
+            row['synthetic'] = True
+        packet = row['details']
+        adapted = actionable(db, row)
+        if adapted is None:
+            if (row['synthetic'] or packet.get('generator') != preparation.VERSION or packet.get('payload')
+                    or row['preparation_status'] == 'running'
+                    or form.get('action') not in ('reject', 'defer', 'resume')
+                    or int(form.get('revision', '-1')) != packet['revision']):
+                raise ValueError('packet_not_actionable')
+            note = form.get('note', '').strip()
+            if len(note) > 1000:
+                raise ValueError('review_note_too_long')
+            action = form['action']
+            packet['revision'] += 1
+            packet['events'].append(dict(recorded_at=now(), action=action, details_json=encoded(dict(note=note))))
+            db.execute('UPDATE prospect_reviews SET status=?,details_json=?,updated_at=?,reviewed_at=? WHERE prospect_review_id=?',
+                ({'reject': 'rejected', 'defer': 'deferred', 'resume': 'pending-review'}[action], encoded(packet), now(), now(), review_id))
+            db.commit()
+            return
+        details = review.apply_action(db, adapted, form, lambda: preparation.guard(db, row, packet))
+        action = form.get('action')
+        cid = row['contact_id']
+        if action == 'contact_approve':
+            candidate = next(c for c in review.approvable_contacts(adapted['payload']) if c['candidate_id'] == adapted['contact_id'])
+            docs = {d['document_id']: d for d in adapted['payload']['contacts']['documents']}
+            for ref in candidate['channel_refs']:
+                observe_contact(db, row['organization_id'], candidate['channel']['value'], None, None,
+                    'preparation_review', str(review_id), docs[ref['document_id']]['url'], now(), 'human_acceptance')
+            cid = db.execute('SELECT contact_id FROM contacts WHERE email=?', (candidate['channel']['value'],)).fetchone()[0]
+        elif action.startswith('contact_'):
+            cid = None
+        packet.update(candidate_id=adapted['contact_id'], contact_status=adapted['contact_status'],
+                      draft_status=adapted['draft_status'], revision=packet['revision']+1, approval=None)
+        status = adapted['prospect_status']
+        if action == 'draft_approve':
+            approval_row = dict(row, contact_id=cid)
+            draft = approval_row['draft']
+            packet['approval'] = dict(subject=draft['edited_subject'] if draft['edited_subject'] is not None else draft['generated_subject'],
+                body=draft['edited_body'] if draft['edited_body'] is not None else draft['generated_body'],
+                candidate_id=packet['candidate_id'], contact_id=cid, payload_sha256=packet['payload_sha256'], draft_id=row['draft_id'])
+            details['approval'] = packet['approval']
+            status = 'approved'
+        elif status == 'approved':
+            status = 'pending-review'
+        packet['events'].append(dict(recorded_at=now(), action=action, details_json=encoded(details)))
+        db.execute('''UPDATE prospect_reviews SET status=?,contact_id=?,details_json=?,updated_at=?,reviewed_at=?
+            WHERE prospect_review_id=?''', (status, cid, encoded(packet), now(), now(), review_id))
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise

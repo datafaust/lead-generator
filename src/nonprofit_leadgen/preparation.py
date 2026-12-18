@@ -1,0 +1,277 @@
+"""Operator-started canonical preparation; existing stages and accounting, no sending."""
+import fcntl
+import json
+import os
+import re
+from contextlib import closing
+from datetime import date
+from pathlib import Path
+
+from . import pipeline, research, review, verification as v
+from .opportunity_analysis import OpportunityAnalyzer
+from .outreach_generation import OutreachGenerator
+from .research_continuation import cumulative_spend, stored_scope
+from .research_identity import digest
+from .research_types import ResearchSettings
+from .storage import connect, save_outreach_draft
+from .verification_openrouter import OpenRouterVerifier
+
+VERSION = 'production-preparation-1'
+
+
+def settings():
+    return ResearchSettings(model=os.environ.get('OPENROUTER_MODEL') or 'openai/gpt-4.1-mini',
+        provider=os.environ.get('OPENROUTER_PROVIDER') or 'OpenAI',
+        search_engine=os.environ.get('OPENROUTER_SEARCH_ENGINE') or 'exa',
+        fetch_engine=os.environ.get('OPENROUTER_FETCH_ENGINE') or 'exa',
+        prompt_version='organization-research-3', research_as_of=date.today().isoformat(),
+        request_budget=.25, batch_budget=.50)
+
+
+def records(db):
+    return [dict(r) for r in db.execute('SELECT * FROM preparation_runs ORDER BY preparation_run_id')
+            if json.loads(r['settings_json']).get('generator') == VERSION]
+
+
+def journals(db):
+    return [json.loads(r['settings_json'])['billing_directory'] for r in records(db)]
+
+
+def reconcile(db):
+    # Never silently rebase an isolated experiment's immutable accounting scope.
+    if stored_scope(db) is not None:
+        raise ValueError('bound_experiment_requires_existing_recovery')
+    total = cumulative_spend(db, billing_directories=journals(db))
+    for record in records(db):
+        summary = json.loads(record['summary_json'])
+        for path, expected in summary.get('journal_snapshots', {}).items():
+            if digest(v.load_json(path)) != expected:
+                raise ValueError('accounting_history_changed')
+    return total
+
+
+def checkpoint(db, pid):
+    record = db.execute('SELECT * FROM preparation_runs WHERE preparation_run_id=?', (pid,)).fetchone()
+    summary = json.loads(record['summary_json'])
+    directory = Path(json.loads(record['settings_json'])['billing_directory'])
+    for path, expected in summary.get('journal_snapshots', {}).items():
+        if digest(v.load_json(path)) != expected:
+            raise ValueError('accounting_history_changed')
+    summary['journal_snapshots'] = {str(p): digest(v.load_json(p)) for p in
+        [directory / 'allowance.json', *directory.glob('*-reserved.json'), *directory.glob('*-settled.json')]}
+    with db:
+        db.execute('UPDATE preparation_runs SET summary_json=? WHERE preparation_run_id=?', (research.encoded(summary), pid))
+
+
+def save(db, rid, packet):
+    with db:
+        db.execute('UPDATE prospect_reviews SET details_json=?,updated_at=? WHERE prospect_review_id=?',
+                   (research.encoded(packet), v.now(), rid))
+
+
+def execute(database, oid, campaign, *, expected_attempt=0, research_settings=None,
+            research_backend=None, completion_transport=None, documents=(), acquire=True):
+    """One explicit start, one prospect, no implicit retry or paid browsing.
+
+    Each attempt retains all stage outputs; all-history reconciliation precedes
+    each dispatch. The new allowance is measured from reconciled cumulative spend.
+    The lock covers both database intents and the existing append-only journals.
+    """
+    database = Path(database).resolve()
+    config = (research_settings or settings()).validate()
+    if not re.fullmatch(r'[A-Za-z0-9_.-]{12,512}', os.environ.get('OPENROUTER_API_KEY', '')):
+        raise ValueError('missing_or_invalid_openrouter_key')
+    if config.retries or config.batch_budget > .50 or config.request_budget > .25:
+        raise ValueError('invalid_production_budget')
+    documents = v.validate_documents(list(documents))
+    directory = Path(str(database) + '.preparation')
+    directory.mkdir(mode=0o700, exist_ok=True)
+    with open(directory / 'lock', 'a', opener=lambda p, f: os.open(p, f, 0o600)) as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with closing(connect(database)) as db:
+            latest = db.execute('SELECT max(prospect_review_id) FROM prospect_reviews WHERE organization_id=?', (oid,)).fetchone()[0] or 0
+            if latest != expected_attempt:
+                raise ValueError('preparation_changed_reload_before_starting')
+            if not pipeline.selection(db, campaign, config, 1, [oid]):
+                raise ValueError('prospect_not_eligible')
+            if any(r['status'] in ('running', 'interrupted') for r in records(db)):
+                raise ValueError('unresolved_preparation_requires_recovery')
+            before = reconcile(db)
+            member = db.execute('SELECT profile_version FROM campaign_memberships WHERE organization_id=? AND campaign_id=?', (oid, campaign)).fetchone()
+            # Publish intent and a reviewable packet before any external operation.
+            with db:
+                pid = db.execute('''INSERT INTO preparation_runs(campaign_id,campaign_version,started_at,status)
+                    VALUES(?,?,?,'running')''', (campaign, member[0], v.now())).lastrowid
+                root = directory / str(pid)
+                client = OpenRouterVerifier(root, .25, completion_transport)
+                v.write_json(client.directory / 'allowance.json', dict(budget=.25, model='openai/gpt-5-mini', started_at=v.now()))
+                declaration = dict(generator=VERSION, settings=config.configuration(), billing_directory=str(client.directory),
+                                   spent_before=before, budget=config.batch_budget, identity=research.input_fingerprint(db, oid))
+                db.execute('UPDATE preparation_runs SET settings_json=? WHERE preparation_run_id=?', (research.encoded(declaration), pid))
+                packet = dict(generator=VERSION, stages={}, stage_hashes={}, payload=None, revision=0, events=[],
+                              contact_status='missing', draft_status='missing', candidate_id=None, approval=None)
+                rid = db.execute('''INSERT INTO prospect_reviews(organization_id,preparation_run_id,created_at,updated_at,details_json)
+                    VALUES(?,?,?,?,?)''', (oid, pid, v.now(), v.now(), research.encoded(packet))).lastrowid
+            clients = (client, OpportunityAnalyzer(root, .25, completion_transport), OutreachGenerator(root, .25, completion_transport))
+
+            def gate(reservation=0):
+                if (research.input_fingerprint(db, oid) != declaration['identity']
+                        or not research.check_authorization(db, oid, campaign, config)['allowed']):
+                    raise ValueError('current_eligibility_or_identity_hold')
+                spent = reconcile(db)
+                checkpoint(db, pid)
+                if spent + reservation > before + config.batch_budget + 1e-9:
+                    raise v.SemanticFailure('preparation_budget_exhausted', systemic=False)
+                return spent
+
+            for c in clients:
+                c.before_dispatch = gate
+                c.isolate_content_failures = True
+            prior, run, stage = {}, None, 'research'
+            name = research.prepare_input(db, oid)['name']
+            try:
+                for stage in pipeline.STAGES[:-1]:
+                    packet['active_stage'] = stage
+                    save(db, rid, packet)
+                    gate()
+                    if stage == 'research':
+                        applicable = [r for r in research.history(db, oid) if r['status'] == 'completed'
+                                      and r['input_fingerprint'] == declaration['identity'] and r['campaign_id'] == campaign]
+                        if applicable:
+                            run = applicable[0]['run_id']
+                            value = dict(run_id=run, reused=True)
+                        else:
+                            gate(config.request_budget)
+                            value = research.execute(db, oid, campaign, config, force=True, backend=research_backend)
+                            run = value.get('run_id')
+                            with db:
+                                db.execute('UPDATE prospect_reviews SET research_run_id=? WHERE prospect_review_id=?', (run, rid))
+                            gate()  # Unknown costs or unsettled results remain systemic holds.
+                            if value['status'] != 'completed':
+                                raise v.SemanticFailure('research_insufficient_evidence', systemic=False)
+                        with db:
+                            db.execute('UPDATE prospect_reviews SET research_run_id=? WHERE prospect_review_id=?', (run, rid))
+                    else:
+                        value = pipeline.stage_result(db, stage, prior, run, oid, name, root / 'verification',
+                            documents, acquire, *clients, .25)
+                    prior[stage] = value
+                    packet['stages'][stage] = value
+                    packet['stage_hashes'][stage] = digest(value)
+                    save(db, rid, packet)
+                    gate()
+                payload = dict(organization_id=oid, name=name, findings=pipeline.findings(prior['verification'], name),
+                    restrictions=pipeline.findings(prior['verification'], name)['restrictions'], contacts=prior['contacts'],
+                    opportunity=prior['opportunities'], outreach=prior['outreach'], quality_reviews=[],
+                    original_research_status='completed', identity_status='confirmed',
+                    provenance=dict(pipeline=VERSION, run_id=run, input_sha256=declaration['identity'], verification=prior['verification']['receipt_path']))
+                packet.update(payload=payload, payload_sha256=digest(payload), active_stage=None,
+                    contact_status='pending-review' if review.approvable_contacts(payload) else 'missing')
+                original, draft_id = prior['outreach'], None
+                packet['draft_status'] = ('pending-review' if original.get('status') == 'draft_only' else
+                                          'deferred' if original.get('status') == 'abstained' else 'rejected')
+                spent = gate()
+                summary = json.loads(db.execute('SELECT summary_json FROM preparation_runs WHERE preparation_run_id=?', (pid,)).fetchone()[0])
+                summary.update(spent=spent-before, outcome=packet['draft_status'])
+                with db:
+                    if packet['draft_status'] == 'pending-review':
+                        draft_id = save_outreach_draft(db, oid, 'general_it', 'professional_warm', 'short',
+                            original.get('metrics', {}).get('actual_model', 'openai/gpt-5-mini'),
+                            dict(subject=original['answer']['subject'], body=original['answer']['body'],
+                                 personalization_basis='Verified public evidence; human review required.', warnings=payload['restrictions']), commit=False)
+                    db.execute('UPDATE prospect_reviews SET draft_id=?,details_json=?,updated_at=? WHERE prospect_review_id=?',
+                               (draft_id, research.encoded(packet), v.now(), rid))
+                    db.execute("UPDATE preparation_runs SET status='completed',completed_at=?,summary_json=? WHERE preparation_run_id=?",
+                        (v.now(), research.encoded(summary), pid))
+            except BaseException as exc:
+                # Retain partial outputs and stop ambiguities; never redispatch an intent.
+                systemic = not isinstance(exc, v.SemanticFailure) or exc.diagnostic['systemic']
+                if isinstance(exc, v.SemanticFailure) and exc.diagnostic['code'] == 'verification_budget_stopped':
+                    reconcile(db)
+                    systemic = False
+                try:
+                    checkpoint(db, pid)
+                except (ValueError, OSError):
+                    systemic = True
+                packet['failure'] = dict(stage=stage, code=exc.diagnostic['code'] if isinstance(exc, v.SemanticFailure) else 'preparation_stopped',
+                                         systemic=systemic)
+                save(db, rid, packet)
+                summary = json.loads(db.execute('SELECT summary_json FROM preparation_runs WHERE preparation_run_id=?', (pid,)).fetchone()[0])
+                summary.update(packet['failure'])
+                with db:
+                    db.execute('UPDATE preparation_runs SET status=?,completed_at=?,summary_json=? WHERE preparation_run_id=?',
+                        ('interrupted' if systemic else 'failed', v.now(), research.encoded(summary), pid))
+                if not isinstance(exc, Exception):
+                    raise
+            return rid
+
+
+def guard(db, row, packet):
+    """Approval/copy binding: canonical identities, unchanged evidence and accounting."""
+    prep = db.execute('SELECT * FROM preparation_runs WHERE preparation_run_id=?', (row['preparation_run_id'],)).fetchone()
+    declaration = json.loads(prep['settings_json'])
+    payload = packet['payload']
+    if (prep['status'] != 'completed' or declaration.get('generator') != VERSION
+            or digest(payload) != packet['payload_sha256'] or payload['organization_id'] != row['organization_id']
+            or payload['provenance']['run_id'] != row['research_run_id']):
+        raise ValueError('preparation_evidence_changed')
+    for stage, value in packet['stages'].items():
+        if digest(value) != packet['stage_hashes'][stage]:
+            raise ValueError('stage_evidence_changed')
+    for key, stage in [('contacts', 'contacts'), ('opportunity', 'opportunities'), ('outreach', 'outreach')]:
+        if payload[key] != packet['stages'][stage]:
+            raise ValueError('review_stage_association_changed')
+    if row['draft_id'] is not None:
+        draft = db.execute('SELECT * FROM outreach_drafts WHERE draft_id=? AND organization_id=?',
+                           (row['draft_id'], row['organization_id'])).fetchone()
+        original = payload['outreach'].get('answer', {})
+        if not draft or draft['generated_subject'] != original.get('subject') or draft['generated_body'] != original.get('body'):
+            raise ValueError('original_draft_association_changed')
+    if packet['contact_status'] == 'approved':
+        candidate = next((c for c in review.approvable_contacts(payload) if c['candidate_id'] == packet['candidate_id']), None)
+        if not candidate or not db.execute('''SELECT 1 FROM contacts c JOIN contact_observations o USING(contact_id)
+            WHERE c.contact_id=? AND c.email=? AND o.organization_id=?''',
+            (row['contact_id'], candidate['channel']['value'], row['organization_id'])).fetchone():
+            raise ValueError('accepted_recipient_association_changed')
+    receipt = packet['stages']['verification']
+    run = dict(db.execute('SELECT * FROM research_runs WHERE run_id=? AND organization_id=?',
+                         (row['research_run_id'], row['organization_id'])).fetchone())
+    if (digest(v.load_json(receipt['receipt_path'])) != digest(receipt)
+            or v.checks.fingerprint(json.dumps(run, sort_keys=True)) != receipt['research_run_fingerprint']
+            or research.input_fingerprint(db, row['organization_id']) != declaration['identity']
+            or not research.check_authorization(db, row['organization_id'], prep['campaign_id'], ResearchSettings(**declaration['settings']))['allowed']):
+        raise ValueError('current_evidence_or_eligibility_hold')
+    if any(r['status'] in ('running', 'interrupted') for r in records(db)):
+        raise ValueError('unresolved_preparation')
+    reconcile(db)
+
+
+def close_interrupted(database, review_id, revision):
+    """Explicit human recovery, only after existing accounting proves settlement."""
+    database = Path(database).resolve()
+    directory = Path(str(database) + '.preparation')
+    with open(directory / 'lock', 'a', opener=lambda p, f: os.open(p, f, 0o600)) as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with closing(connect(database)) as db:
+            db.execute('BEGIN IMMEDIATE')
+            try:
+                row = db.execute('SELECT * FROM prospect_reviews WHERE prospect_review_id=?', (review_id,)).fetchone()
+                if not row:
+                    raise ValueError('review_not_found')
+                prep = db.execute('SELECT * FROM preparation_runs WHERE preparation_run_id=?', (row['preparation_run_id'],)).fetchone()
+                packet = json.loads(row['details_json'])
+                if (json.loads(prep['settings_json']).get('generator') != VERSION
+                        or packet.get('generator') != VERSION or packet.get('synthetic')
+                        or prep['status'] not in ('running', 'interrupted') or packet['revision'] != revision):
+                    raise ValueError('not_an_interrupted_production_attempt')
+                reconcile(db)  # Does not release, reset, remove or invent financial records.
+                packet['revision'] += 1
+                packet['events'].append(dict(recorded_at=v.now(), action='close_interrupted',
+                    details_json=research.encoded(dict(note='Operator reviewed the retained stop; all accounting reconciled. No dispatch or retry.'))))
+                packet['hold_closed_at'] = v.now()
+                db.execute("UPDATE preparation_runs SET status='failed',completed_at=? WHERE preparation_run_id=?", (v.now(), prep['preparation_run_id']))
+                db.execute('UPDATE prospect_reviews SET details_json=?,updated_at=? WHERE prospect_review_id=?',
+                           (research.encoded(packet), v.now(), review_id))
+                db.commit()
+            except BaseException:
+                db.rollback()
+                raise

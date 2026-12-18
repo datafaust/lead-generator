@@ -141,7 +141,7 @@ assert queue.count(b'fabricated review fixture') == 5
 for review_id in range(1, 6):
     code, review = request('GET', f'/reviews/{review_id}')
     assert code == 200 and b'DO NOT SEND' in review and b'unaccepted' in review
-    assert request('POST', f'/reviews/{review_id}', form={'csrf_token': csrf, 'action': 'draft_approve'})[0] == 405
+    assert request('POST', f'/reviews/{review_id}', form={'csrf_token': csrf, 'action': 'draft_approve'})[0] == 409
 with sqlite3.connect('/app/data/nonprofits.db') as db:
     for oid, draft_id in db.execute('SELECT organization_id,draft_id FROM prospect_reviews'):
         code, draft = request('GET', f'/leads/{oid}?draft={draft_id}')

@@ -24,7 +24,7 @@ from .migrations import read_only as _connect_read_only, version, MIGRATIONS
 from .normalize import BOROUGHS
 from .outreach import DraftError, LENGTHS, OBJECTIVES, TONES, generate_draft, list_installed_models, preferred_model
 from .storage import connect, edit_outreach_draft, record_email_contact, save_outreach_draft
-from .persistent_reviews import synthetic_draft
+from .persistent_reviews import synthetic_draft, draft_review_id
 
 PAGE_SIZE = 50
 MAX_QUERY_LENGTH = 100
@@ -355,7 +355,11 @@ def create_app(db_path="data/nonprofits.db", *, review_directory=None):
                     research_run[field]=json.loads(research_run[field+'_json']) if research_run[field+'_json'] else None
             canonical_contacts=db.execute('SELECT c.*,obs.* FROM contacts c JOIN contact_observations obs USING(contact_id) WHERE obs.organization_id=? ORDER BY c.email,c.name',(lead_id,)).fetchall()
             memberships=[dict(r) for r in db.execute('SELECT * FROM campaign_memberships WHERE organization_id=? ORDER BY campaign_id',(lead_id,))]
+            latest_preparation = db.execute('SELECT max(prospect_review_id) FROM prospect_reviews WHERE organization_id=?', (lead_id,)).fetchone()[0] or 0
+            from .preparation import settings as preparation_settings
+            from .research import check_authorization
             for item in memberships:
+                item['preparation_allowed'] = check_authorization(db, lead_id, item['campaign_id'], preparation_settings())['allowed']
                 item['result'] = json.loads(item['ranking_json']) if item['ranking_json'] else None
             campaign_options=db.execute('SELECT DISTINCT campaign_id FROM campaigns ORDER BY campaign_id').fetchall()
             observations=db.execute('SELECT * FROM lead_observations WHERE organization_id=? ORDER BY observed_at DESC',(lead_id,)).fetchall()
@@ -371,6 +375,7 @@ def create_app(db_path="data/nonprofits.db", *, review_directory=None):
             selected = request.args.get("draft", type=int)
             draft = db.execute("SELECT * FROM outreach_drafts WHERE draft_id=? AND organization_id=?", (selected, lead_id)).fetchone() if selected else None
             draft_synthetic = bool(draft and synthetic_draft(db, draft))
+            canonical_review_id = draft_review_id(db, selected, lead_id) if selected else None
             if selected and draft is None:
                 abort(404)
         model_error = None
@@ -386,7 +391,7 @@ def create_app(db_path="data/nonprofits.db", *, review_directory=None):
         if not models and model_error is None:
             model_error = "No writing models are installed in Ollama. Install one manually, then reload."
         return render_template("detail.html", research_runs=research_runs, research_run=research_run, research_sections=RESEARCH_SECTIONS, safe_research_url=safe_research_url, economic_context=economic_context, economic_releases=economic_releases, canonical_contacts=canonical_contacts, memberships=memberships, observations=observations, issues=issues, campaign_options=campaign_options, lead=lead, sources=sources, checks=checks, website_emails=website_emails,
-                               drafts=drafts, draft=draft, draft_synthetic=draft_synthetic, warnings=json.loads(draft["warnings_json"]) if draft else [],
+                               drafts=drafts, draft=draft, draft_synthetic=draft_synthetic, canonical_review_id=canonical_review_id, latest_preparation=latest_preparation, preparation_settings=preparation_settings(), warnings=json.loads(draft["warnings_json"]) if draft else [],
                                objectives=OBJECTIVES, tones=TONES, lengths=LENGTHS, csrf_token=app.config["DRAFT_CSRF_TOKEN"],
                                models=models, default_model=preferred_model(models), model_error=model_error,
                                error=error, form=form or {}, contacts=contacts, contact_error=contact_error)
@@ -464,6 +469,9 @@ def create_app(db_path="data/nonprofits.db", *, review_directory=None):
                                (draft_id, lead_id)).fetchone()
             if draft and synthetic_draft(db, draft):
                 abort(403)
+            review_id = draft_review_id(db, draft_id, lead_id)
+            if review_id is not None:
+                return redirect(url_for('persistent_prospect_review', review_id=review_id), code=303)
             if not edit_outreach_draft(db, draft_id, lead_id, subject, body):
                 abort(404)
         return redirect(url_for("detail", lead_id=lead_id, draft=draft_id, **_list_state()) + "#outreach", code=303)
