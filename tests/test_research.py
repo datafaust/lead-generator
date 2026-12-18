@@ -260,15 +260,14 @@ def mocked_session(data=None, status=200):
     return session
 
 
-def test_openrouter_request_shape_and_capability_preflight(monkeypatch):
+def test_openrouter_request_shape_without_preflight(monkeypatch):
     monkeypatch.setenv('OPENROUTER_API_KEY','synthetic-key-never-live')
-    session=mocked_session();catalog=mocked_session({'data':{'endpoints':[dict(provider_name='OpenAI',supported_parameters=['tools','structured_outputs'])]}}).request.return_value
-    session.request.side_effect=[catalog,session.request.return_value]
+    session=mocked_session()
     parsed=OpenRouterBackend(session).research({'name':'Synthetic organization'},SETTINGS)
     call=session.request.call_args
     assert call.args[1]=='https://openrouter.ai/api/v1/chat/completions'
     payload=call.kwargs['json']
-    assert payload['provider']['only']==['OpenAI'] and not payload['provider']['allow_fallbacks']
+    assert payload['provider'] == dict(data_collection='deny', zdr=True)
     assert payload['provider']['data_collection']=='deny' and payload['provider']['zdr']
     assert payload['max_tool_calls']==9 and payload['response_format']['json_schema']['strict']
     assert [t['type'] for t in payload['tools']]==['openrouter:web_search','openrouter:web_fetch']
@@ -276,14 +275,14 @@ def test_openrouter_request_shape_and_capability_preflight(monkeypatch):
     assert parsed.metrics['retry_count']==0
 
 
-def test_missing_invalid_key_and_unsupported_capabilities(monkeypatch):
-    session=mocked_session({'data':{'endpoints':[]}})
+def test_missing_invalid_key_and_api_errors(monkeypatch):
+    session=mocked_session(status=400)
     for key in ['', 'bad\nheader']:
         monkeypatch.setenv('OPENROUTER_API_KEY',key)
         with pytest.raises(ResearchError,match='key'): OpenRouterBackend(session).research({},SETTINGS)
     session.request.assert_not_called()
     monkeypatch.setenv('OPENROUTER_API_KEY','synthetic-key-never-live')
-    with pytest.raises(ResearchError,match='capabilities'): OpenRouterBackend(session).research({},SETTINGS)
+    with pytest.raises(ResearchError,match='provider_http_400'): OpenRouterBackend(session).research({},SETTINGS)
     assert session.request.call_count==1
 
 
@@ -431,9 +430,9 @@ def test_hostile_provider_shapes_fail_safely(output):
     with pytest.raises(ResearchError,match='output'): parse_response(data)
 
 
-def test_hostile_capability_response(monkeypatch):
+def test_invalid_response_envelope_and_model_id(monkeypatch):
     monkeypatch.setenv('OPENROUTER_API_KEY','synthetic-key-never-live')
-    with pytest.raises(ResearchError,match='capability'):
+    with pytest.raises(ResearchError,match='output'):
         OpenRouterBackend(mocked_session({'data':None})).research({},SETTINGS)
     with pytest.raises(ValueError): replace(SETTINGS,model='../..').validate()
 
@@ -459,8 +458,6 @@ def test_mocked_openrouter_end_to_end_persists_validated_history(db,monkeypatch)
     oid=authorized(db)
     monkeypatch.setenv('OPENROUTER_API_KEY','synthetic-key-never-live')
     session=mocked_session()
-    catalog=mocked_session({'data':{'endpoints':[dict(provider_name='OpenAI',supported_parameters=['tools','structured_outputs'],pricing={'prompt':'0.0000004','completion':'0.0000016'})]}}).request.return_value
-    session.request.side_effect=[catalog,session.request.return_value]
     report=execute(db,oid,'business_paid',SETTINGS,backend=OpenRouterBackend(session))
     saved=history(db,oid)[0]
     assert report['status']=='completed' and saved['model']==SETTINGS.model

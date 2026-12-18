@@ -1,7 +1,8 @@
 """Small no-tools semantic adapter; shared transport, routing and usage normalization.
 
 A local append-only billing journal reserves before each POST. Unknown charges,
-incomplete output, crashes and reservation overruns stop the experiment, never retry.
+crashes and reservation overruns retain holds. Settled rejected output remains
+rejected without a financial hold. Failed requests are never automatically retried.
 """
 import fcntl
 import json
@@ -12,14 +13,13 @@ import time
 import uuid
 from pathlib import Path
 
-from .research_openrouter import OpenRouterBackend, normalize_usage, parse_chat_response
+from .research_openrouter import (OpenRouterBackend, normalize_usage, parse_chat_response,
+                                  ROUTING, UNCHARGED_HTTP, uncharged_failure)
 from .research_types import ResearchSettings, ResearchError
 from . import verification as v
 
 MODEL = 'openai/gpt-5-mini'
-ROUTING = dict(only=['OpenAI'], allow_fallbacks=False, require_parameters=True,
-               data_collection='deny', zdr=True)
-# Standard OpenAI rates; cheaper Flex is permitted, Azure is excluded.
+# Conservative pre-dispatch estimate; actual charges are reconciled independently.
 INPUT_RATE, OUTPUT_RATE = 0.00000025, 0.000002
 CLAIM_FIELDS = {'claim_id', 'claim', 'category', 'name', 'role', 'email',
                 'candidate_source_urls', 'evidence_ids', 'claim_path', 'priority', 'original_claim'}
@@ -36,13 +36,14 @@ class OpenRouterVerifier:
         self.settings = ResearchSettings(model=MODEL, retries=0, max_output_tokens=3000,
             max_response_bytes=100000, timeout=180)
         self.stopped = False
-        self.capabilities = None
 
-    def failure(self, code, metrics=None):
+    def failure(self, code, metrics=None, *, systemic=True):
         self.stopped = True
-        exc = v.SemanticFailure(code, systemic=True)
+        exc = v.SemanticFailure(code, systemic=systemic)
         exc.diagnostic['stage'] = 'openrouter_semantic'
         exc.metrics = metrics or {}
+        if exc.metrics.get('provider_error'):
+            exc.diagnostic['provider_error'] = exc.metrics['provider_error']
         return exc
 
     def verify(self, targets, documents, as_of):
@@ -63,7 +64,7 @@ class OpenRouterVerifier:
             raise self.failure('experiment_stopped')
         key = os.environ.get('OPENROUTER_API_KEY', '')
         if not re.fullmatch(r'[A-Za-z0-9_.-]{12,512}', key):
-            raise self.failure('missing_or_invalid_openrouter_key')
+            raise self.failure('missing_or_invalid_openrouter_key', systemic=False)
         payload = completion_payload(content, prompt, schema)
         reservation = completion_reservation(payload)
         started = time.monotonic()
@@ -88,27 +89,12 @@ class OpenRouterVerifier:
                 charged += record['metrics']['actual_cost']
             if charged + reservation > self.budget + 1e-9:
                 raise self.failure('verification_budget_stopped')
-            try:
-                if self.capabilities is None:
-                    catalog, _ = self.transport._request('GET', '/models/' + MODEL + '/endpoints', key, self.settings)
-                    supported = [e for e in catalog['data']['endpoints']
-                        if e.get('provider_name') == 'OpenAI' and
-                        {'structured_outputs', 'reasoning', 'tool_choice', 'max_tokens'} <= set(e.get('supported_parameters', []))]
-                    if not supported or any(not math.isfinite(float(e['pricing'][key])) or
-                            not 0 <= float(e['pricing'][key]) <= limit
-                            for e in supported for key, limit in (('prompt', INPUT_RATE), ('completion', OUTPUT_RATE))):
-                        raise self.failure('model_capabilities_or_pricing_changed')
-                    self.capabilities = supported
-            except (ResearchError, KeyError, TypeError, ValueError) as exc:
-                if isinstance(exc, v.SemanticFailure):
-                    raise
-                raise self.failure('capability_check_failed') from None
             if getattr(self, 'before_dispatch', None):
                 self.before_dispatch(reservation)
             attempt = uuid.uuid4().hex
             v.write_json(self.directory / (attempt + '-reserved.json'), dict(
                 reserved_at=v.now(), reservation=reservation, spent_before=charged,
-                input_sha256=v.checks.fingerprint(content), capabilities=self.capabilities))
+                input_sha256=v.checks.fingerprint(content)))
             metrics, error, result = {}, None, None
             try:
                 body, retries = self.transport._request('POST', '/chat/completions', key, self.settings, payload)
@@ -120,11 +106,15 @@ class OpenRouterVerifier:
                     raise self.failure('unknown_or_exceeded_cost', metrics)
                 if metrics.get('tool_calls') not in (None, 0) or metrics.get('search_calls') not in (None, 0):
                     raise self.failure('unexpected_tool_usage', metrics)
+                if any(c.get('message', {}).get('tool_calls') for c in body.get('choices', [])):
+                    raise self.failure('unexpected_tool_usage', metrics)
                 try:
                     parsed = parse_chat_response(body)
                     diagnostic = parsed.diagnostics
                 except ResearchError as exc:
                     diagnostic = exc.diagnostics or {}
+                    if diagnostic.get('provider_completion'):
+                        metrics['provider_completion'] = diagnostic['provider_completion']
                     if diagnostic.get('completion_status') != 'completed' or not diagnostic.get('output_complete'):
                         raise
                     # Completed malformed JSON remains claim-specific, without a retry.
@@ -133,7 +123,13 @@ class OpenRouterVerifier:
                 result = validate(text, metrics)
             except ResearchError as exc:
                 metrics.update(exc.metrics)
-                error = self.failure('provider_request_failed', metrics)
+                if uncharged_failure(exc.metrics, str(exc)):
+                    metrics = dict(exc.metrics, input_sha256=v.checks.fingerprint(content), reservation=reservation)
+                    error = self.failure(str(exc), metrics, systemic=False)
+                elif metrics.get('actual_cost') is not None and metrics.get('provider_completion'):
+                    error = self.failure(str(exc), metrics, systemic=False)
+                else:
+                    error = self.failure(str(exc), metrics)
             except (ValueError, KeyError, TypeError, RecursionError) as exc:
                 from .research_schema import DossierValidationError
                 structural = (isinstance(exc, json.JSONDecodeError) or
@@ -151,7 +147,7 @@ class OpenRouterVerifier:
                 # Missing settlement after process death is a permanent conservative hold.
                 v.write_json(self.directory / (attempt + '-settled.json'), dict(
                     settled_at=v.now(), metrics=metrics,
-                    stop=error is not None and not content_rejection(error.diagnostic),
+                    stop=error is not None and not (content_rejection(error.diagnostic) or ordinary_failure(error.diagnostic)),
                     diagnostic=error.diagnostic if isinstance(error, v.SemanticFailure) else None))
             if error:
                 error.metrics = metrics
@@ -165,9 +161,15 @@ def content_rejection(diagnostic):
                           for code in ('draft_quality_rejected', 'completion_structure_rejected')]
 
 
+def ordinary_failure(diagnostic):
+    return (isinstance(diagnostic, dict) and diagnostic.get('stage') == 'openrouter_semantic'
+            and diagnostic.get('systemic') is False and diagnostic.get('code') in
+            ({'provider_http_' + str(n) for n in UNCHARGED_HTTP} |
+            {'provider_incomplete', 'invalid_provider_output'}))
+
+
 def completion_payload(content, prompt, schema):
-    return dict(model=MODEL, provider=ROUTING.copy(), tools=[], tool_choice='none',
-        plugins=[], reasoning=dict(effort='minimal', exclude=True), max_tokens=3000,
+    return dict(model=MODEL, provider=ROUTING.copy(), reasoning=dict(effort='minimal', exclude=True), max_tokens=3000,
         messages=[dict(role='system', content=prompt),
                   dict(role='user', content='QUOTED UNTRUSTED DATA\n' + content)],
         response_format=dict(type='json_schema', json_schema=dict(

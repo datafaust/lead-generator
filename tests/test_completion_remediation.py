@@ -67,9 +67,9 @@ def test_actual_writer_contract_is_required(db, tmp_path, change):
 
 def two_calls(tmp_path, monkeypatch):
     backend = transport()
-    catalog, first = next(backend._request.side_effect), next(backend._request.side_effect)
+    first = next(backend._request.side_effect)
     second = json.loads(json.dumps(first[0])); second['id'] = 'synthetic-second'
-    backend._request.side_effect = [catalog, first, (second, 0)]
+    backend._request.side_effect = [first, (second, 0)]
     verifier = client(tmp_path, monkeypatch, backend)
     for _ in range(2): verifier.verify([target()], [source()], '2026-12-05')
     directory = tmp_path / 'billing'

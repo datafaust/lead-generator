@@ -85,7 +85,7 @@ def test_shared_transport_no_tools_and_stop(monkeypatch,tmp_path):
     client=o.OutreachGenerator(tmp_path,.05,t)
     assert client.generate(bundle())['status']=='draft_only'
     payload=o.completion_payload(o.request_content(bundle()),o.PROMPT,o.SCHEMA)
-    assert payload['tools']==[] and payload['plugins']==[] and payload['tool_choice']=='none'
+    assert not {'tools', 'plugins', 'tool_choice'} & payload.keys()
     assert client.settings.retries==0
 
 

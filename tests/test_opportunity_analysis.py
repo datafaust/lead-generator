@@ -103,10 +103,10 @@ def test_transport_privacy_reservation_and_no_tools(tmp_path, monkeypatch):
     t = backend(); c = o.OpportunityAnalyzer(tmp_path, .10, t)
     result = c.analyze(bundle())
     payload = t._request.call_args.args[-1]
-    assert payload['tools'] == payload['plugins'] == [] and payload['tool_choice'] == 'none'
+    assert not {'tools', 'plugins', 'tool_choice'} & payload.keys()
     assert payload['messages'][0]['content'] == o.PROMPT
     assert payload['response_format']['json_schema']['schema'] == o.SCHEMA
-    assert payload['provider']['only'] == ['OpenAI'] and not payload['provider']['allow_fallbacks']
+    assert payload['provider'] == dict(data_collection='deny', zdr=True)
     assert payload['provider']['zdr'] and payload['provider']['data_collection'] == 'deny'
     assert c.settings.retries == 0
     assert result['metrics']['reservation'] == o.reservation(bundle())
@@ -124,8 +124,9 @@ def test_stop_without_retry(tmp_path, monkeypatch, change):
     t = backend(change); c = o.OpportunityAnalyzer(tmp_path, .10, t)
     with pytest.raises(SemanticFailure): c.analyze(bundle())
     with pytest.raises(SemanticFailure): c.analyze(bundle())
-    assert t._request.call_count == 2
-    assert load_json(next((tmp_path/'billing').glob('*-settled.json')))['stop']
+    assert t._request.call_count == 1
+    settled = load_json(next((tmp_path/'billing').glob('*-settled.json')))
+    assert settled['stop'] == settled['diagnostic']['systemic']
 
 
 def test_pending_and_insufficient_budget(tmp_path, monkeypatch):

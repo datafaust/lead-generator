@@ -1,11 +1,6 @@
 {
   "model": "openai/gpt-4.1-mini",
   "provider": {
-    "only": [
-      "OpenAI"
-    ],
-    "allow_fallbacks": false,
-    "require_parameters": true,
     "data_collection": "deny",
     "zdr": true
   },

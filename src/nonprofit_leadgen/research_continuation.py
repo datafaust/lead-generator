@@ -92,22 +92,34 @@ def semantic_spend(directory, seen, intervals):
     entries = [(key, load_json(path), load_json(settled[key])) for key, path in reserved.items()]
     for key, intent, final in sorted(entries, key=lambda item: timestamp(item[1]['reserved_at'])):
         m = final['metrics']
-        if not isinstance(m, dict) or not isinstance(m.get('provider_completion'), dict):
+        if not isinstance(m, dict):
+            raise ValueError('invalid_semantic_metrics')
+        from .verification_openrouter import ordinary_failure
+        from .research_openrouter import uncharged_failure
+        diagnostic = final.get('diagnostic') or {}
+        if not isinstance(diagnostic, dict):
+            raise ValueError('invalid_semantic_diagnostic')
+        uncharged = uncharged_failure({k: value for k, value in m.items()
+            if k not in ('input_sha256', 'reservation')}, diagnostic.get('code'))
+        ordinary = ordinary_failure(diagnostic)
+        if not uncharged and not isinstance(m.get('provider_completion'), dict):
             raise ValueError('invalid_semantic_metrics')
         cost, reservation = m['actual_cost'], intent['reservation']
         start, end = timestamp(intent['reserved_at']), timestamp(final['settled_at'])
-        completion = m['provider_completion']
+        completion = m.get('provider_completion')
         binding = intent['input_sha256']
         from .verification_openrouter import content_rejection
         from .research_history import resolved_semantic
         cleared = (final['stop'] is False and
-                   (final['diagnostic'] is None or content_rejection(final['diagnostic'])))
+                   (final['diagnostic'] is None or content_rejection(final['diagnostic']) or ordinary))
         if not cleared:
             cleared = resolved_semantic(directory, key, intent, final)
         if (not isinstance(binding, str) or not re.fullmatch('[a-f0-9]{64}', binding)
                 or m['input_sha256'] != binding or m['reservation'] != reservation
                 or m['cost_kind'] != 'actual' or type(m['retry_count']) is not int or m['retry_count'] != 0
-                or not completed_chat(completion)
+                or not (uncharged or completed_chat(completion) or ordinary and
+                        completion.get('endpoint') == 'chat/completions' and
+                        completion.get('finish_reason') in ('length', 'content_filter'))
                 or m.get('tool_calls') not in (None, 0) or m.get('search_calls') not in (None, 0)
                 or not cleared
                 or not known_cost(cost) or not known_cost(reservation) or reservation <= 0
@@ -115,7 +127,8 @@ def semantic_spend(directory, seen, intervals):
                 or abs(intent['spent_before'] - total) > 1e-9
                 or total + reservation > allowance + 1e-9):
             raise ValueError('inconsistent_semantic_journal')
-        charge_id(m, seen)
+        if not uncharged:
+            charge_id(m, seen)
         intervals.append((start, end))
         total += cost
     return total
@@ -240,6 +253,22 @@ def accounting_scope(db, mode, directories, budget):
     return dict(scope=declaration, journal_snapshots=snapshots)
 
 
+def settled_content_failure(row, diagnostic):
+    """Financial clearance for rejected Chat output, never acceptance of its contents."""
+    if not isinstance(diagnostic, dict) or diagnostic.get('systemic') or diagnostic.get('security_signal'):
+        return False
+    completion = diagnostic.get('provider_completion')
+    if not isinstance(completion, dict) or completion.get('endpoint') != 'chat/completions':
+        return False
+    codes = {e.get('code') for e in diagnostic.get('errors', [])}
+    return (row['error_code'] in ('invalid_provider_output', 'provider_incomplete', 'dossier_validation_failed')
+            and bool(codes) and codes <= {
+                'invalid_json', 'missing_structured_output', 'provider_refusal', 'incomplete_provider_output',
+                'missing_required_field', 'invalid_field_type', 'unexpected_json_structure',
+                'invalid_enum', 'size_limit', 'length_limit'}
+            and (completed_chat(completion) or completion.get('finish_reason') in ('length', 'content_filter')))
+
+
 def cumulative_spend(db, billing_directory=None, *, billing_directories=()):
     """Reconcile retained research and declared semantic journals, without repair."""
     total, seen, intervals = 0.0, set(), []
@@ -260,15 +289,23 @@ def cumulative_spend(db, billing_directory=None, *, billing_directories=()):
                 or type(metrics.get('retry_count')) is not int or metrics['retry_count'] != 0
                 or row['status'] not in ('completed', 'incomplete', 'failed')):
             raise ValueError('unsettled_or_inconsistent_research_journal')
-        charge_id(metrics, seen)
+        from .research_openrouter import uncharged_failure
+        uncharged = row['status'] == 'failed' and uncharged_failure(metrics, row['error_code'])
+        if not uncharged:
+            charge_id(metrics, seen)
         start, end = timestamp(row['started_at']), timestamp(row['completed_at'])
         if not start <= end <= datetime.now(timezone.utc):
             raise ValueError('inconsistent_research_chronology')
         intervals.append((start, end))
+        if uncharged:
+            continue
         from .research_history import resolved_history
         if resolved_history(db, row, metrics):
             total += cost
             continue  # Financial clearance only; never replay/accept this dossier.
+        if row['status'] in ('failed', 'incomplete') and settled_content_failure(row, diagnostic):
+            total += cost
+            continue
         validate_retention(diagnostic)
         if row['status'] != 'completed':
             if not quarantinable(db, row):
