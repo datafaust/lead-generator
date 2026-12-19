@@ -134,6 +134,7 @@ def execute(database, oid, campaign, *, expected_attempt=0, research_settings=No
                 c.before_dispatch = gate
                 c.isolate_content_failures = True
             prior, run, stage = {}, None, 'research'
+            corroborate_name = False
             name = research.prepare_input(db, oid)['name']
             try:
                 for stage in pipeline.STAGES[:-1]:
@@ -142,7 +143,8 @@ def execute(database, oid, campaign, *, expected_attempt=0, research_settings=No
                     gate()
                     if stage == 'research':
                         applicable = [r for r in research.history(db, oid) if r['status'] == 'completed'
-                                      and r['input_fingerprint'] == declaration['identity'] and r['campaign_id'] == campaign]
+                                      and r['input_fingerprint'] == declaration['identity'] and r['campaign_id'] == campaign
+                                      and json.loads(r['dossier_json'])['organization_identity']['name'] == name]
                         if applicable:
                             run = applicable[0]['run_id']
                             value = dict(run_id=run, reused=True)
@@ -153,16 +155,26 @@ def execute(database, oid, campaign, *, expected_attempt=0, research_settings=No
                             with db:
                                 db.execute('UPDATE prospect_reviews SET research_run_id=? WHERE prospect_review_id=?', (run, rid))
                             gate()  # Unknown costs or unsettled results remain systemic holds.
-                            if value['status'] != 'completed':
+                            from .research_identity import preparation_name_candidate
+                            stored = db.execute('SELECT dossier_json FROM research_runs WHERE run_id=?', (run,)).fetchone()[0]
+                            name_differs = bool(stored and json.loads(stored)['organization_identity']['name'] != name)
+                            try:
+                                if name_differs or value['status'] != 'completed':
+                                    preparation_name_candidate(db, run)
+                            except (ValueError, TypeError, KeyError):
                                 error = db.execute('SELECT error_code FROM research_runs WHERE run_id=?', (run,)).fetchone()[0]
                                 raise v.SemanticFailure(error or 'research_insufficient_evidence', systemic=False,
                                     **({'provider_error': value['metrics']['provider_error']}
-                                       if value['metrics'].get('provider_error') else {}))
+                                       if value['metrics'].get('provider_error') else {})) from None
+                            else:
+                                corroborate_name = name_differs
+                                if corroborate_name:
+                                    value['name_verification_required'] = True
                         with db:
                             db.execute('UPDATE prospect_reviews SET research_run_id=? WHERE prospect_review_id=?', (run, rid))
                     else:
                         value = pipeline.stage_result(db, stage, prior, run, oid, name, root / 'verification',
-                            documents, acquire, *clients, .25)
+                            documents, acquire, *clients, .25, corroborate_name=corroborate_name)
                     prior[stage] = value
                     packet['stages'][stage] = value
                     packet['stage_hashes'][stage] = digest(value)
@@ -171,7 +183,8 @@ def execute(database, oid, campaign, *, expected_attempt=0, research_settings=No
                 payload = dict(organization_id=oid, name=name, findings=pipeline.findings(prior['verification'], name),
                     restrictions=pipeline.findings(prior['verification'], name)['restrictions'], contacts=prior['contacts'],
                     opportunity=prior['opportunities'], outreach=prior['outreach'], quality_reviews=[],
-                    original_research_status='completed', identity_status='confirmed',
+                    original_research_status=prior['verification'].get('input_binding', {}).get('original_status', 'completed'),
+                    identity_status='confirmed',
                     provenance=dict(pipeline=VERSION, run_id=run, input_sha256=declaration['identity'], verification=prior['verification']['receipt_path']))
                 packet.update(payload=payload, payload_sha256=digest(payload), active_stage=None,
                     contact_status='pending-review' if review.approvable_contacts(payload) else 'missing')
@@ -206,6 +219,8 @@ def execute(database, oid, campaign, *, expected_attempt=0, research_settings=No
                                          systemic=systemic)
                 if isinstance(exc, v.SemanticFailure) and exc.diagnostic.get('provider_error'):
                     packet['failure']['provider_error'] = exc.diagnostic['provider_error']
+                if isinstance(exc, v.SemanticFailure) and exc.diagnostic.get('receipt_path'):
+                    packet['failure']['receipt_path'] = exc.diagnostic['receipt_path']
                 save(db, rid, packet)
                 summary = json.loads(db.execute('SELECT summary_json FROM preparation_runs WHERE preparation_run_id=?', (pid,)).fetchone()[0])
                 summary.update(packet['failure'])

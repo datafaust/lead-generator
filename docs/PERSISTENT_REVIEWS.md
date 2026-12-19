@@ -63,6 +63,22 @@ the existing persistent state volume. Preserve this directory with database
 backups; losing or modifying accounting/evidence files causes a hold. Historical
 isolated accounting scopes are not silently converted into production scopes.
 
+New preparation attempts can resolve narrow organization-name variations through
+the existing source acquisition and semantic verifier. Capitalization, whitespace,
+limited punctuation and recognized legal suffixes require complete acquired
+first-party and external-listing evidence: the reported name must appear on the
+organization's site, and matching street address, telephone and listing website
+must corroborate the identity. Conflicting legal forms, domains, addresses,
+branch/parent ambiguity, missing evidence or omitted context retain a review hold.
+The bounded address recognizer supports common US street suffixes; unsupported
+formats require review rather than fuzzy matching.
+
+The verification receipt binds both names, original research and acquired sources.
+It permits only the current preparation to proceed; original research status,
+outputs, imported names and historical failures are unchanged. This organization
+decision does not accept contacts, establish mailbox ownership or deliverability,
+or authorize outreach. Existing explicit contact and draft approval still apply.
+
 Every dispatch reconciles all research and completion history, checks prior
 journal snapshots, current identity and eligibility, and the attempt's remaining
 allowance. Unknown costs, unsettled reservations, overruns and interrupted or

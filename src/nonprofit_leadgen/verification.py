@@ -566,9 +566,10 @@ def validate_answer(answer_text, targets, docs, selected, metrics, finish='stop'
 
 def verify_research_run(db, run_id, *, directory='data/verification', documents=(),
                         approved_urls=None, restricted_urls=(), semantic=False, as_of=None, semantic_backend='openrouter',
-                        semantic_budget=None, semantic_client=None, adjudication=None):
+                        semantic_budget=None, semantic_client=None, adjudication=None, corroborate_name=False):
     """Append independent receipt; no DB writes, inference retries or backend fallback."""
     if (type(run_id) is not int or run_id < 1 or type(semantic) is not bool or
+            type(corroborate_name) is not bool or corroborate_name and adjudication is not None or
             (approved_urls is not None and (not isinstance(approved_urls,(list,tuple)) or len(approved_urls)>25 or
             any(not isinstance(u,str) or len(u)>2048 for u in approved_urls))) or
             not isinstance(restricted_urls,(list,tuple)) or len(restricted_urls)>100 or
@@ -636,6 +637,16 @@ def verify_research_run(db, run_id, *, directory='data/verification', documents=
                 validator_version=replay['validator_version'], name_version=NAME_VERSION,
                 human_review_status='pending')
             report['dossier_sha256'] = digest(dossier)
+        elif corroborate_name:
+            from .research_identity import preparation_name_candidate, digest, name_corroboration_target
+            if adjudication is not None or not semantic or semantic_backend != 'openrouter':
+                raise ValueError('name corroboration requires normal semantic verification')
+            dossier, claims, relationship = preparation_name_candidate(db, run_id)
+            report['dossier_sha256'] = digest(dossier)
+            report['input_binding'] = dict(kind='preparation-name-only-1', original_status=run['status'],
+                input_sha256=run['input_fingerprint'], diagnostic_sha256=checks.fingerprint(run['diagnostics_json']),
+                name_relationship=relationship, claimed_name=claims['name'],
+                reported_name=dossier['organization_identity']['name'])
         else:
             if run['status'] != 'completed' or not run['dossier_json']:
                 raise ValueError('completed research dossier required')
@@ -643,6 +654,8 @@ def verify_research_run(db, run_id, *, directory='data/verification', documents=
             dossier = json.loads(run['dossier_json'])
         validate_dossier(copy.deepcopy(dossier))
         targets, excluded, evidence = targets_for(run_id,dossier)
+        if corroborate_name:
+            targets.insert(0, name_corroboration_target(run_id, dossier, claims))
         report['excluded_targets'] = excluded
         documents = validate_documents(list(documents))
         tick = time.monotonic()
@@ -749,6 +762,16 @@ def verify_research_run(db, run_id, *, directory='data/verification', documents=
                 report['supported_factual_subset']['information_gaps'].append(dict(
                     claim_id=row['claim_id'],status=row['status'],reason=row['explanation']))
         report['status'] = 'completed_with_gaps' if report['supported_factual_subset']['information_gaps'] else 'completed'
+        if corroborate_name:
+            from .research_identity import name_corroboration_supported
+            row = next(r for r in report['receipts'] if r['target']['category'] == 'name_corroboration')
+            accepted = (name_corroboration_supported(row, row['target'], documents)
+                        and not any(r['target']['category'] == 'identity' and
+                                    r['status'] in ('contradicted', 'source_mismatch') for r in report['receipts']))
+            report['name_corroboration'] = dict(accepted=accepted, human_review_status='pending')
+            if not accepted:
+                report['status'] = 'identity_held'
+                report['supported_factual_subset']['facts'] = []
     except (ValueError, KeyError, TypeError, RecursionError):
         report.update(status='failed', error='Invalid input or research run; no factual subset produced.')
         report['supported_factual_subset']['facts'] = []
