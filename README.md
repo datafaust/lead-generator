@@ -334,6 +334,12 @@ review. M3's initial implementation used mocked tests; M3.1a.2 subsequently prod
 one locally validated live dossier in an isolated store. Validation does not establish
 the accuracy of claims or contact associations.
 
+Evidence publication dates retain source precision: `YYYY`, `YYYY-MM`, `YYYY-MM-DD`,
+or an empty string for unknown dates. Missing months/days are never filled in.
+Calendar validation does not establish recency: partial, ambiguous, future or conflicting
+dates cannot establish recent activity. Publication dates do not establish event dates
+or customer-review activity; retained source evidence and human review remain required.
+
 Research diagnostics (database schema 6): rejected model output is quarantined locally in the existing research run, with validation stage/code/field path, completion metadata and bounded original text. Use these read-only commands on an explicitly migrated isolated database:
 
 ```bash

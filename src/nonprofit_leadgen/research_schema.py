@@ -175,9 +175,15 @@ def validate_dossier(dossier, citations=(), at=''):
             fail('missing_evidence', path + '.observation', 'Supporting observation is empty')
         if item['published_at']:
             try:
-                date.fromisoformat(item['published_at'])
+                published = item['published_at']
+                if not re.fullmatch(r'[0-9]{4}(?:-[0-9]{2}(?:-[0-9]{2})?)?', published):
+                    raise ValueError('Invalid publication precision')
+                # Check calendar validity only; retain the original precision in storage.
+                date(int(published[:4]), int(published[5:7]) if len(published) >= 7 else 1,
+                     int(published[8:10]) if len(published) == 10 else 1)
             except ValueError:
-                fail('invalid_date', path + '.published_at', 'Publication date is invalid', 'YYYY-MM-DD or empty')
+                fail('invalid_date', path + '.published_at', 'Publication date is invalid',
+                     'YYYY, YYYY-MM, YYYY-MM-DD or empty')
         evidence[item['id']] = dict(item, researched_at=at,
             verification_status='provider_citation' if item['url'] in supported else 'model_reported')
         if item['url'] not in supported:

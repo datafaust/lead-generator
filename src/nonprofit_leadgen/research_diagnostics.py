@@ -4,7 +4,7 @@ import json
 
 from .research_schema import SCHEMA_VERSION, validate_dossier
 
-VALIDATOR_VERSION = 'dossier-validator-2'
+VALIDATOR_VERSION = 'dossier-validator-3'
 OUTPUT_LIMIT = 250_000  # UTF-8 bytes; a prefix is explicitly marked, never replayed.
 CANDIDATE_LIMIT = 250_000
 CITATIONS_LIMIT = 250_000

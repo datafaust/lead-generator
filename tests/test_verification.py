@@ -67,6 +67,7 @@ def test_compound_qualifier_missing_not_supported():
 @pytest.mark.parametrize('as_of,text,status',[
     ('2026-12-04','Posted: December 4, 2025 Announcement','supported'),
     ('2026-12-04','Posted: December 3, 2025 Announcement','partially_supported'),
+    ('2026-12-04','Posted: December 4, 2026 Announcement','supported'),
     ('2026-12-04','Posted: December 5, 2026 Announcement','partially_supported'),
     ('2024-02-29','Posted: March 1, 2023 Announcement','supported'),
     ('2026-12-04','Retrieved December 4, 2026. Passed a law in 2025.','partially_supported')])
@@ -74,6 +75,18 @@ def test_temporal_window_deterministic(as_of,text,status):
     t=target('recent_activity',claim='Published announcement',name='',role='',email='')
     assert v.support_gates(t,result(text),[],as_of)['status']==status
     c.deterministic(t,{'e1':dict(url=URL)},[source(text)],as_of)
+
+
+@pytest.mark.parametrize('text', ['Posted: 2026 Announcement', 'Posted: 2026-12 Announcement',
+    'Posted: December 2026 Announcement', 'Undated announcement',
+    'Posted: February 30, 2026 Announcement', 'Posted: 12/01/2026 Announcement',
+    'Retrieved December 1, 2026 Announcement', 'Customer review: December 1, 2026'])
+def test_uncertain_publication_cannot_establish_recent_activity(text):
+    t = target('recent_activity', claim='Published announcement', name='', role='', email='')
+    assert c.deterministic(t, {'e1': dict(url=URL)}, [source(text)], '2026-12-04')['status'] != 'supported'
+    gated = v.support_gates(t, result(text), [source(text)], '2026-12-04')
+    assert gated['status'] == 'partially_supported'
+    assert gated['temporal']['classification'] == 'unresolved'
 
 
 def test_event_date_not_inferred_from_publication_date():

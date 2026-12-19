@@ -66,7 +66,9 @@ relevant reports, publications, services, expansion, leadership/funding/operatio
 hiring and technology initiatives from the preceding 12 months; widen to 24 months if useful
 when none are found. Put older material in appropriate historical sections, not recent_activity.
 Distinguish publication, event and retrieval dates and current ongoing facts. Undated pages
-establish public availability, not an event date. Never invent exact dates.
+establish public availability, not an event date. Partial, uncertain, future or conflicting
+dates must not establish recent activity. Publication recency does not establish event
+recency; customer-review dates do not establish organization activity dates.
 
 Search outside the official site for substantive organization-specific government/regulatory
 records, financial reports, associations, credible news/publications, funding announcements,
@@ -80,7 +82,10 @@ page observations under one URL. Staff claims cite staff pages, vacancies cite j
 report listings cite listings, intake cites intake instructions, numbers cite the actual document
 containing them. A link to an unread document does not establish its contents. Retain specific
 observations supporting names, roles, exact emails and claims, with accurate URLs/titles/source
-types and established publication dates (YYYY-MM-DD or empty). Never invent citations.
+types and established publication dates (YYYY, YYYY-MM, YYYY-MM-DD or empty). Preserve
+the source's precision; never invent missing months or days. Use empty for unknown or
+ambiguous publication dates and describe uncertainty/conflicts in observations or limitations.
+Never substitute event, retrieval or customer-review dates for publication dates. Never invent citations.
 Evidence IDs use only letters, digits, underscores or hyphens (e.g. e1); never use URLs as IDs.
 IDs must be unique; all evidence_ids must exist. Use existing source_type values and describe
 authorship qualifications in observations. Use empty arrays for unknowns, empty unknown dates,

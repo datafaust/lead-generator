@@ -85,6 +85,31 @@ def test_valid_dossier_citations_and_unverified_contacts():
     assert e[0]['verification_status']=='model_reported' and 'model_reported_source: e1' in w
 
 
+@pytest.mark.parametrize('published', ['', '2023', '2023-04', '2024-02-29', '2026-11-01'])
+def test_publication_precision_preserved(published):
+    data = dossier()
+    data['evidence'][0]['published_at'] = published
+    original = copy.deepcopy(data['evidence'][0])
+    validated, evidence, warnings = validate_dossier(data, CITATIONS, '2026-12-04T00:00:00Z')
+    assert validated['evidence'][0] == original
+    assert evidence == [dict(original, researched_at='2026-12-04T00:00:00Z',
+                             verification_status='provider_citation')]
+    assert not warnings
+
+
+@pytest.mark.parametrize('published', ['0000', '0000-01', '2023-00', '2023-13',
+    '2023-02-29', '2024-04-31', '2023-4', '23', '20230401', '2023-W14-1',
+    '04/05/2023', '2023-04-XX', 'unknown', ' 2023', '2023\n', '２０２３', None])
+def test_invalid_or_ambiguous_publication_dates_rejected(published):
+    from nonprofit_leadgen.research_schema import DossierValidationError
+    data = dossier()
+    data['evidence'][0]['published_at'] = published
+    with pytest.raises(DossierValidationError) as caught:
+        validate_dossier(data, CITATIONS)
+    assert caught.value.errors[0]['path'] == 'evidence[0].published_at'
+    assert caught.value.errors[0]['code'] == ('invalid_field_type' if published is None else 'invalid_date')
+
+
 @pytest.mark.parametrize('change', ['missing','extra','long','unknown_ref','missing_ref','duplicate','bad_url','bad_email','bad_date','wrong_type'])
 def test_malformed_dossiers(change):
     d=dossier()
