@@ -566,10 +566,11 @@ def validate_answer(answer_text, targets, docs, selected, metrics, finish='stop'
 
 def verify_research_run(db, run_id, *, directory='data/verification', documents=(),
                         approved_urls=None, restricted_urls=(), semantic=False, as_of=None, semantic_backend='openrouter',
-                        semantic_budget=None, semantic_client=None, adjudication=None, corroborate_name=False):
+                        semantic_budget=None, semantic_client=None, adjudication=None, corroborate_name=False, retained_revalidation=False):
     """Append independent receipt; no DB writes, inference retries or backend fallback."""
     if (type(run_id) is not int or run_id < 1 or type(semantic) is not bool or
-            type(corroborate_name) is not bool or corroborate_name and adjudication is not None or
+            type(corroborate_name) is not bool or type(retained_revalidation) is not bool or
+            (corroborate_name or retained_revalidation) and adjudication is not None or
             (approved_urls is not None and (not isinstance(approved_urls,(list,tuple)) or len(approved_urls)>25 or
             any(not isinstance(u,str) or len(u)>2048 for u in approved_urls))) or
             not isinstance(restricted_urls,(list,tuple)) or len(restricted_urls)>100 or
@@ -637,6 +638,17 @@ def verify_research_run(db, run_id, *, directory='data/verification', documents=
                 validator_version=replay['validator_version'], name_version=NAME_VERSION,
                 human_review_status='pending')
             report['dossier_sha256'] = digest(dossier)
+        elif retained_revalidation:
+            from .research_reuse import candidate
+            from .research_identity import digest, name_corroboration_target
+            dossier, claims, relationship, replay = candidate(db, run_id, run['organization_id'], run['campaign_id'])
+            if dossier is None or not semantic or semantic_backend != 'openrouter':
+                raise ValueError('eligible retained revalidation and semantic verification required')
+            corroborate_name = replay['outcome'] == 'name_verification_required'
+            report['dossier_sha256'] = digest(dossier)
+            report['input_binding'] = dict(kind='operator-retained-revalidation-1',
+                original_status=run['status'], revalidation=replay,
+                validator_version=replay['validator_version'], human_review_status='pending')
         elif corroborate_name:
             from .research_identity import preparation_name_candidate, digest, name_corroboration_target
             if adjudication is not None or not semantic or semantic_backend != 'openrouter':

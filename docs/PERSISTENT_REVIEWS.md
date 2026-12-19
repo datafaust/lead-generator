@@ -52,6 +52,37 @@ raw provider responses, private evidence, database dumps or billing file content
 An accounting refusal requires inspection through existing recovery, not deletion
 of records or automatic release of reservations.
 
+## Revalidate retained research
+
+On a nonsynthetic pending prospect review linked to a retained validation failure,
+use **Revalidate retained output and prepare**, with its authorization checkbox.
+This is separate from starting new research: it never calls the research backend
+or falls back to a new research request. Reopen the relevant historical review to
+select its original run; the form binds the current latest attempt and review
+revision to prevent duplicate submissions. Deferred/rejected reviews must first be
+explicitly resumed. Browsing and startup never reprocess history.
+
+The action appends a preparation/review attempt containing the revalidation result,
+current validator version, original run hash, original diagnostic, and source review
+reference. Original research, failure, output, citations, diagnostics and actual cost
+remain unchanged. Revalidation requires complete original model text, consistent
+retention/completion metadata and candidate/citation snapshots, compatible schema,
+prompt and provider configuration, the same organization input and campaign, and
+research started/completed within the last 365 days (also checking a declared
+research-as-of date). Missing or incompatible historical artifacts fail closed.
+
+A passing structural validator does not establish factual identity or contact
+suitability. Narrow name variations still require the existing complete first-party
+and external-listing corroboration; conflicting or material identity differences
+remain blocked. Eligible derived output enters the existing source verification,
+contact qualification, opportunity and draft stages. Freshness and source-support
+checks, current eligibility/suppression/identity/campaign restrictions, serial locks,
+all-history reconciliation, reservations and existing attempt budgets still apply.
+Downstream verification/inference can incur new costs; the original research is not
+charged again. Failed revalidation displays its diagnostic in the new packet and
+stops. No original run is promoted or selected as preferred research. Human contact
+acceptance and draft approval remain mandatory, and there is no sending.
+
 ## Persistence and review
 
 Schema 7 remains unchanged. `preparation_runs` holds settings, accounting

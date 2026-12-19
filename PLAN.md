@@ -1,3 +1,13 @@
+## Retained research reuse — issue #40 (2026-12-19)
+
+Prospect reviews now offer explicit retained-output revalidation and bounded
+preparation. A separate traceable outcome uses the current validator and existing
+source/name verification, contact, opportunity and draft stages without another
+research request. Original failures, output and charges remain unchanged. Current
+identity, eligibility, campaign, freshness, integrity and accounting gates remain;
+no historical processing runs automatically. No migration or setup is required.
+See [production review workflow](docs/PERSISTENT_REVIEWS.md#revalidate-retained-research).
+
 ## Production preparation and human review — issue #26 (2026-12-18)
 
 Normal `/reviews` and eligible organization pages now start one bounded canonical

@@ -405,12 +405,13 @@ def guard(manifest, row):
 
 
 def stage_result(db, stage, prior, run, oid, name, verification_directory, documents, acquire,
-                 semantic_client, opportunity_client, outreach_client, completion_budget, *, corroborate_name=False):
+                 semantic_client, opportunity_client, outreach_client, completion_budget, *, corroborate_name=False, retained_revalidation=False):
     """Shared M8 stages for isolated evaluation and canonical preparation."""
     if stage == 'verification':
         value = v.verify_research_run(db, run, directory=verification_directory,
             documents=documents, approved_urls=None if acquire else [], semantic=True,
-            semantic_client=semantic_client, semantic_budget=completion_budget, corroborate_name=corroborate_name)
+            semantic_client=semantic_client, semantic_budget=completion_budget, corroborate_name=corroborate_name,
+            retained_revalidation=retained_revalidation)
         if value.get('semantic_stop'):
             stop = value['semantic_stop']
             raise v.SemanticFailure(stop['code'], systemic=stop['systemic'],
@@ -422,7 +423,14 @@ def stage_result(db, stage, prior, run, oid, name, verification_directory, docum
         if any(v.checks.INJECTION.search(q) for d in value['sources'] for q in d['excerpts']):
             raise ValueError('suspicious_source_instructions')
     elif stage == 'contacts':
-        dossier = json.loads(db.execute('SELECT dossier_json FROM research_runs WHERE run_id=?', (run,)).fetchone()[0])
+        if retained_revalidation:
+            from .research_reuse import candidate
+            campaign = db.execute('SELECT campaign_id FROM research_runs WHERE run_id=?', (run,)).fetchone()[0]
+            dossier, _, _, _ = candidate(db, run, oid, campaign)
+            if dossier is None:
+                raise ValueError('retained_revalidation_changed')
+        else:
+            dossier = json.loads(db.execute('SELECT dossier_json FROM research_runs WHERE run_id=?', (run,)).fetchone()[0])
         value = contacts(prior['verification'], oid, run, dossier['organization_identity'], name)
     elif stage == 'opportunities':
         evidence = findings(prior['verification'], name)

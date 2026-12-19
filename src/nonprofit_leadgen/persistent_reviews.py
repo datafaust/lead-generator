@@ -20,6 +20,7 @@ START_FAILURES = {
     'preparation_busy': 'Another preparation or recovery holds the lock. Wait, then reload /reviews to inspect progress before starting again.',
     'preparation_storage_unavailable': 'Ask the operator to check application access to the database and preparation directory, including permissions and available disk space.',
     'invalid_preparation_request': 'Reload /reviews and use its current preparation form.',
+    'invalid_retained_revalidation_request': 'Reload the latest pending review. Only a settled, nonsynthetic retained failure in the same campaign can be submitted.',
     'preparation_start_failed': 'The start could not be validated. Reload /reviews to check for a saved attempt; share this code and the deployed revision with the operator for diagnosis.',
 }
 
@@ -136,6 +137,13 @@ def register(app):
             row['contact'] = dict(contact) if contact else None
             if row['draft'] and synthetic_draft(db, row['draft']):
                 row['synthetic'] = True
+            latest = db.execute('SELECT max(prospect_review_id) FROM prospect_reviews WHERE organization_id=?',
+                                (row['organization_id'],)).fetchone()[0]
+            row['revalidation_expected_attempt'] = latest
+            row['can_revalidate'] = bool(not row['synthetic'] and row['status'] == 'pending-review'
+                and row['preparation_status'] in ('failed', 'completed')
+                and row['research'] and row['research']['status'] == 'incomplete'
+                and row['research']['error_code'] in (None, 'dossier_validation_failed'))
             active = actionable(db, row)
         if active is not None:
             return render_template('prospect_review.html', row=active, canonical=True,
@@ -158,6 +166,27 @@ def register(app):
             code, message = start_failure(exc)
             app.logger.warning('Preparation start refused: %s', code)
             return f'Preparation not started [{code}]. {message}', 409
+        return redirect(url_for('persistent_prospect_review', review_id=rid), code=303)
+
+    @app.post('/reviews/<int:review_id>/revalidate')
+    def revalidate_prospect(review_id):
+        if request.form.get('reuse_confirmed') != 'yes':
+            return 'Explicit authorization to revalidate and prepare is required.', 409
+        try:
+            revision = int(request.form.get('revision', '-1'))
+            expected_attempt = int(request.form.get('expected_attempt', '-1'))
+            with closing(read_only(app.config['LEAD_DB_PATH'])) as db:
+                source = db.execute(QUEUE_SQL + ' WHERE r.prospect_review_id=?', (review_id,)).fetchone()
+                if source is None:
+                    abort(404)
+                oid, campaign = source['organization_id'], source['campaign_id']
+            rid = preparation.execute(app.config['LEAD_DB_PATH'], oid, campaign,
+                expected_attempt=expected_attempt, retained_review_id=review_id, retained_revision=revision,
+                **app.config.get('PREPARATION_DEPENDENCIES', {}))
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            code, message = start_failure(exc)
+            app.logger.warning('Retained revalidation refused: %s', code)
+            return f'Revalidation not started [{code}]. {message}', 409
         return redirect(url_for('persistent_prospect_review', review_id=rid), code=303)
 
     @app.post('/reviews/<int:review_id>')
