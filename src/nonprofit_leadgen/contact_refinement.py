@@ -69,7 +69,7 @@ def rank_candidates(bundle):
         raise ValueError('invalid_contact_provenance')
     if type(bundle.get('run_id')) is not int or bundle['run_id'] < 1:
         raise ValueError('invalid_contact_run')
-    if bundle.get('identity_status') not in ('confirmed', 'reviewed_alias', 'held'):
+    if bundle.get('identity_status') not in ('confirmed', 'reviewed_alias', 'provisional', 'held'):
         raise ValueError('invalid_contact_identity')
     website = urlsplit(text(bundle.get('verified_website'), 2000))
     if website.scheme not in ('http', 'https') or not website.hostname or website.username or website.password:
@@ -167,6 +167,8 @@ def rank_candidates(bundle):
                   accepted=False, human_approval_required=True,
                   evidence_gaps=['No verified purchasing authority or current deliverability.',
                                  'Confirm channel purpose and recipient before explicit contact acceptance.']
+                  + (['Organization association unresolved; candidate only, acceptance blocked.']
+                     if bundle['identity_status'] == 'provisional' else [])
                   + (['Identity or operator restriction prevents recommendation.'] if blocked else [])
                   + ([] if eligible else ['No verified person-channel association or general inquiry channel.']))
     return result

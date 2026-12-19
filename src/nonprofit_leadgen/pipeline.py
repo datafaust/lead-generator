@@ -95,8 +95,11 @@ def findings(report, name):
         if citations:
             claims.append(dict(claim_id=fact['claim_id'], claim=fact['verified_claim'],
                                disposition='retain_source_reported', citations=citations))
+    restrictions = (["Provisional organization association: name equivalence is unresolved. Findings and hypotheses are conditional on this match; draft only, no acceptance or outreach approval."]
+                    if report.get('status') == 'identity_provisional' else [])
     return dict(organization=name, claims=claims,
-                restrictions=['Automated source support; human review pending. Published workflows do not establish deficiencies, budgets or buying intent.'])
+                information_gaps=report['supported_factual_subset']['information_gaps'],
+                restrictions=restrictions + ['Automated source support; human review pending. Published workflows do not establish deficiencies, budgets or buying intent.'])
 
 
 def contacts(report, oid, run, identity, name):
@@ -133,7 +136,8 @@ def contacts(report, oid, run, identity, name):
                     channel_refs=[dict(document_id=doc['document_id'], excerpt_index=index, quote=quote)],
                     channel=dict(kind='email', value=email, purpose='general_inquiry')))
     return rank_candidates(dict(version=1, organization_id=oid, organization_name=name, run_id=run,
-        verified_website=identity['website'], identity_status='confirmed', restrictions=[],
+        verified_website=identity['website'],
+        identity_status='provisional' if report.get('status') == 'identity_provisional' else 'confirmed', restrictions=[],
         research_provenance=dict(run_id=run, receipt_path=report['receipt_path'],
             original_status=report.get('input_binding', {}).get('original_status', 'completed')),
         documents=report['sources'][:20], candidates=candidates[:50]))
@@ -405,19 +409,22 @@ def guard(manifest, row):
 
 
 def stage_result(db, stage, prior, run, oid, name, verification_directory, documents, acquire,
-                 semantic_client, opportunity_client, outreach_client, completion_budget, *, corroborate_name=False, retained_revalidation=False):
+                 semantic_client, opportunity_client, outreach_client, completion_budget, *, corroborate_name=False, retained_revalidation=False, qualified_preparation=False):
     """Shared M8 stages for isolated evaluation and canonical preparation."""
     if stage == 'verification':
         value = v.verify_research_run(db, run, directory=verification_directory,
             documents=documents, approved_urls=None if acquire else [], semantic=True,
             semantic_client=semantic_client, semantic_budget=completion_budget, corroborate_name=corroborate_name,
-            retained_revalidation=retained_revalidation)
+            retained_revalidation=retained_revalidation, qualified_preparation=qualified_preparation)
         if value.get('semantic_stop'):
             stop = value['semantic_stop']
             raise v.SemanticFailure(stop['code'], systemic=stop['systemic'],
                 **({'provider_error': stop['provider_error']} if stop.get('provider_error') else {}))
         if value['status'] in ('failed', 'interrupted'):
             raise v.SemanticFailure('verification_invalid_input_or_receipt', systemic=True)
+        if qualified_preparation and any(r['target']['category'] == 'identity'
+                and r['status'] in ('contradicted', 'source_mismatch') for r in value['receipts']):
+            raise v.SemanticFailure('organization_identity_conflict', receipt_path=value['receipt_path'])
         if value['status'] == 'identity_held':
             raise v.SemanticFailure('organization_name_requires_review', receipt_path=value['receipt_path'])
         if any(v.checks.INJECTION.search(q) for d in value['sources'] for q in d['excerpts']):

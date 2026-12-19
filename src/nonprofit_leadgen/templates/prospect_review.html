@@ -11,10 +11,29 @@
 {% if row.hold %}<p role="alert">{{ row.hold }}</p>{% endif %}
 <p>Research originally {{ row.payload.original_research_status }}; identity {{ row.payload.identity_status }}. Source publication is evidence, not proof of current need, authority or deliverability.</p>
 <form method="post">{{ fields() }}<label>Review note <input name="note" maxlength="1000"></label><button name="action" value="defer">Defer prospect</button> <button name="action" value="reject">Reject prospect</button> <button name="action" value="resume">Resume review</button></form>
+{% if canonical and row.identity_receipt %}
+<h2>Organization identity · provisional preparation</h2>
+<p>The organization association remains unresolved until human confirmation. Contacts are candidates and any draft is provisional. No acceptance or outreach approval while identity is unresolved or rejected.</p>
+{% if row.identity_decision %}<p>Latest identity decision: {{ row.identity_decision.adjudication.disposition }} · {{ row.identity_decision.adjudication.reviewer }}</p><p>{{ row.identity_decision.adjudication.rationale }}</p>{% endif %}
+<details open><summary>Identity relationship, supporting and conflicting evidence, and verification gaps</summary>
+{{ values(row.identity_receipt.input_binding) }}
+{% for receipt in row.identity_receipt.receipts %}<details><summary>{{ receipt.target.category }} · {{ receipt.status }}</summary>{{ values(receipt) }}</details>{% endfor %}
+{% for document in row.identity_receipt.sources %}<details><summary>{{ document.document_id }} · {{ document.url }}</summary>{{ values(document) }}</details>{% endfor %}
+</details>
+<form method="post">{{ fields() }}
+<label>Reviewer <input name="reviewer" maxlength="200" required></label>
+<label>Identity decision rationale <textarea name="note" maxlength="1000" required></textarea></label>
+<label><input type="checkbox" name="identity_context_confirmed" value="yes"> I reviewed the acquired name, website, locality, supporting and conflicting evidence and confirm the same organization without unresolved contradictions.</label>
+<button name="action" value="identity_confirm">Confirm organization match</button>
+<button name="action" value="identity_reject">Reject organization match</button>
+<button name="action" value="identity_defer">Defer identity decision</button>
+</form>
+{% endif %}
 <h2>Qualifications and restrictions</h2>
 <ul>{% for restriction in row.payload.restrictions %}<li>{{ restriction }}</li>{% endfor %}</ul>
 <h2>Organizational findings and evidence · pending-review</h2>
 {% for claim in row.payload.findings.claims %}<article id="{{ claim.claim_id }}"><h3>{{ claim.claim_id }}</h3><p>{{ claim.claim }}</p>{{ citations(claim.citations) }}</article>{% else %}<p>Missing findings.</p>{% endfor %}
+{% if row.payload.findings.information_gaps %}<details><summary>Partial and unsupported findings</summary>{% for gap in row.payload.findings.information_gaps %}{{ values(gap) }}{% endfor %}</details>{% endif %}
 <h2>Opportunity hypotheses · {{ 'pending-review' if row.payload.opportunity else 'missing' }}</h2>
 <p>Exploratory hypotheses. Review the evaluator qualifications before using any proposed solution or discovery question.</p>
 {% for quality in row.payload.quality_reviews if quality.stage == 'opportunity' %}{{ values(quality) }}{% endfor %}

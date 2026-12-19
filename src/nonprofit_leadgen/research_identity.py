@@ -143,11 +143,18 @@ def name_corroboration_target(run_id, dossier, claims):
                'any conflict requires contradicted. This establishes organization name equivalence only.'))
 
 
-def name_corroboration_supported(row, target, documents):
-    """Acquired publication gates remain independent of the semantic judgment."""
+def name_corroboration_supported(row, target, documents, *, provisional=False):
+    """Acquired publication gates remain independent of the semantic judgment.
+
+    Provisional preparation uses all acquired relevant blocks for a plausible
+    association, without upgrading the semantic result or resolving identity.
+    """
     from . import verification_checks as checks
     from .website_check import research_source_restricted
-    if row['status'] != 'supported' or row.get('local_validation') != 'passed':
+    if provisional:
+        if row['status'] not in ('supported', 'partially_supported', 'insufficient_evidence'):
+            return False
+    elif row['status'] != 'supported' or row.get('local_validation') != 'passed':
         return False
     docs = {d['document_id']: d for d in documents}
     host = urlsplit(target['original_claim']['website']).hostname.removeprefix('www.')
@@ -165,8 +172,13 @@ def name_corroboration_supported(row, target, documents):
             legal_forms.add('inc' if suffix == 'incorporated' else suffix)
     if len(legal_forms) > 1:
         return False
+    if provisional and any(re.search(r'\b(branch|parent|subsidiary|separate business)\b', x, re.I)
+                           for d in relevant for x in d['excerpts']):
+        return False
     first, third = [], []
-    for document_id in {c['document_id'] for c in row['citations']}:
+    citations = ([dict(document_id=d['document_id'], quote=x) for d in relevant for x in d['excerpts']]
+                 if provisional else row['citations'])
+    for document_id in {c['document_id'] for c in citations}:
         doc = docs[document_id]
         if (doc['incomplete'] or any(research_source_restricted(doc[k]) for k in ('url', 'requested_url'))
                 or any(checks.INJECTION.search(x) for x in doc['excerpts'])):
@@ -174,7 +186,7 @@ def name_corroboration_supported(row, target, documents):
         stamp = datetime.fromisoformat(doc['retrieved_at'])
         if stamp.tzinfo is None or stamp > datetime.now(timezone.utc):
             return False
-        text = '\n'.join(c['quote'] for c in row['citations'] if c['document_id'] == document_id)
+        text = '\n'.join(c['quote'] for c in citations if c['document_id'] == document_id)
         postal = target['original_claim']['locality'].get('zip_code')
         if postal and not re.search(r'(?<!\d)' + re.escape(postal) + r'(?!\d)', text):
             return False
@@ -207,10 +219,11 @@ def name_corroboration_supported(row, target, documents):
                     and re.search(r'(?<![\w.-])(?:www\.)?' + re.escape(host) + r'(?![\w.-])', text, re.I)):
                 third.append(item)
     return (len(set().union(*(b for _, b in first + third))) == 1
-            and any(a & c and b & d for a, b in first for c, d in third))
+            and any(b & d and (a & c or provisional and (not a or not c))
+                    for a, b in first for c, d in third))
 
 
-def adjudicated_name(row, diagnostic, candidate, adjudication, sources):
+def adjudicated_name(row, diagnostic, candidate, adjudication, sources, *, preparation=False):
     """Validate explicit human decision, immutable bindings and acquired block refs.
 
     Reject on any ambiguity. This resolves only identity_name_differs; domain,
@@ -246,7 +259,7 @@ def adjudicated_name(row, diagnostic, candidate, adjudication, sources):
     if (a['disposition'] not in ('approved', 'rejected', 'unresolved')
             or type(a['context_confirmed']) is not bool or not isinstance(a['contradictions'], list)):
         reject()
-    if (row['status'] != 'incomplete' or row['error_code'] not in (None, 'dossier_validation_failed')
+    if (row['status'] not in (('incomplete', 'completed') if preparation else ('incomplete',)) or row['error_code'] not in (None, 'dossier_validation_failed')
             or diagnostic.get('completion_status') != 'completed' or not diagnostic.get('output_complete')
             or diagnostic.get('text_origin') != 'model' or diagnostic.get('artifact_version') != 1
             or row['schema_version'] != 1):
@@ -294,7 +307,8 @@ def adjudicated_name(row, diagnostic, candidate, adjudication, sources):
             reject()
         acquired_blocks.append(doc['excerpts'][index])
         seen.add((ref['document_id'], index))
-    relationship = classify_names(diagnostic.get('identity_claims', {}).get('name'), candidate['organization_identity']['name'])
+    classify = preparation_name_relationship if preparation else classify_names
+    relationship = classify(diagnostic.get('identity_claims', {}).get('name'), candidate['organization_identity']['name'])
     # Minimum local corroboration, never a semantic identity decision. Require an
     # acquired first-party block to actually name the reported identity; annotations
     # or a same-domain document containing unrelated text cannot support approval.
@@ -302,4 +316,5 @@ def adjudicated_name(row, diagnostic, candidate, adjudication, sources):
     named = any(' ' + normalized(candidate['organization_identity']['name']) + ' ' in
                 ' ' + normalized(block) + ' ' for block in acquired_blocks)
     return (named and a['disposition'] == 'approved' and a['context_confirmed'] and not a['contradictions']
-            and relationship['classification'] in ('normalized_equal', 'legal_suffix_variant'))
+            and relationship['classification'] in (('normalized_equal', 'legal_suffix_variant', 'punctuation_variant')
+                                                  if preparation else ('normalized_equal', 'legal_suffix_variant')))

@@ -117,8 +117,8 @@ def test_corroborated_variations_progress_without_rewriting_research(production,
 
 @pytest.mark.parametrize('problem', [
     'no_sources', 'first_only', 'third_only', 'wrong_phone', 'wrong_address', 'wrong_domain',
-    'unrelated_name', 'incomplete', 'injection', 'future_source', 'semantic_partial',
-    'semantic_conflict', 'branch_parent', 'first_citation_only', 'fabricated_citation',
+    'unrelated_name', 'incomplete', 'injection', 'future_source',
+    'semantic_conflict', 'branch_parent', 'fabricated_citation',
     'legal_form', 'omitted_context', 'second_address', 'unpublished_reported_name', 'postal_conflict',
     'same_site_listing', 'separate_identity_conflict',
 ])

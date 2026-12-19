@@ -1,3 +1,18 @@
+## Qualified preparation and consolidated identity review — issue #42 (2026-12-19)
+
+Canonical preparation now continues provisionally for narrow name variations
+with complete acquired first-party/independent corroboration and no identity
+contradictions. Supported findings, conditional hypotheses, unaccepted contact
+candidates and any draft appear together in `/reviews`. Evidence-bound human
+confirm/reject/defer actions retain rationale and history without paid replay.
+Unresolved/rejected identity blocks acceptance and outreach approval/copy;
+existing integrity, eligibility, accounting and duplicate guards remain. Original
+research, identities and charges are preserved. No schema or setup changes.
+Validation: 1,488 offline tests passed, 18 private-artifact skips, one existing
+pytest warning; lock, dependency and whitespace checks passed. No paid calls or
+production access. Local Docker validation awaits CI (no daemon socket).
+See [qualified review](docs/PERSISTENT_REVIEWS.md#qualified-preparation-and-identity-review).
+
 ## Retained research reuse — issue #40 (2026-12-19)
 
 Prospect reviews now offer explicit retained-output revalidation and bounded

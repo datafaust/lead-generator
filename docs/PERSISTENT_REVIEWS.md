@@ -74,7 +74,8 @@ research-as-of date). Missing or incompatible historical artifacts fail closed.
 A passing structural validator does not establish factual identity or contact
 suitability. Narrow name variations still require the existing complete first-party
 and external-listing corroboration; conflicting or material identity differences
-remain blocked. Eligible derived output enters the existing source verification,
+remain blocked. The qualified preparation path below also applies to eligible
+retained output. Eligible derived output enters the existing source verification,
 contact qualification, opportunity and draft stages. Freshness and source-support
 checks, current eligibility/suppression/identity/campaign restrictions, serial locks,
 all-history reconciliation, reservations and existing attempt budgets still apply.
@@ -82,6 +83,42 @@ Downstream verification/inference can incur new costs; the original research is 
 charged again. Failed revalidation displays its diagnostic in the new packet and
 stops. No original run is promoted or selected as preferred research. Human contact
 acceptance and draft approval remain mandatory, and there is no sending.
+
+## Qualified preparation and identity review
+
+For a narrow name variation with partial or insufficient semantic equivalence,
+canonical preparation can continue provisionally when complete acquired
+first-party and independent listing blocks agree on the name, website, street
+address, with consistent phones where both publish one. Missing phone evidence
+does not establish a conflict. Both names and their relationship remain bound to the receipt.
+Contradictory identity, incompatible legal forms, branch/parent ambiguity,
+implausible association, missing corroboration and unsafe/incomplete context
+remain stops. This conservative gate uses common US street suffixes; it does not
+perform fuzzy organization matching.
+
+The normal review shows the provisional association, original identity receipts,
+all supporting/conflicting source blocks, supported findings, verification gaps,
+unaccepted contact candidates, conditional opportunity hypotheses and any draft.
+Only supported nonidentity claims reach opportunity and draft generation. Missing
+facts or a suitable general inquiry channel can still produce abstention.
+
+Enter a reviewer name and rationale to **Confirm organization match**, **Reject
+organization match**, or **Defer identity decision**. Confirmation also requires
+the explicit context/contradictions checkbox and an acquired first-party block
+naming the researched organization. Decisions persist in the existing review JSON
+and event history, bound to the original input/output/diagnostic, source snapshots,
+verification receipt and preparation payload. The original packet, research and
+charges are unchanged. Recording a decision makes no provider calls and never
+repeats verification, research or historical processing.
+
+Unresolved or rejected identity blocks contact acceptance, draft approval and
+approved-text copying, including direct requests and prospect resume. Confirmation
+clears only the identity requirement; current evidence, authorization, suppression,
+financial and systemic holds still apply. Contact and message approval remain
+separate explicit actions. Changing an identity decision clears existing approval
+and the selected accepted contact. Review history retains earlier decisions. No
+sending, identity merge, migration, new configuration or manual release setup is
+introduced.
 
 ## Persistence and review
 
