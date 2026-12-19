@@ -44,6 +44,12 @@ def failed_history(db, tmp_path, kind='legacy'):
     db.execute('UPDATE research_runs SET metrics_json=? WHERE run_id=?', (json.dumps(metrics), run))
     if kind == 'legacy':
         db.execute('UPDATE research_runs SET diagnostics_json=NULL WHERE run_id=?', (run,))
+    elif kind == 'schema':
+        # A settled schema rejection alone no longer needs historical recovery.
+        # This fixture retains an independent unresolved systemic concern.
+        diagnostic = json.loads(db.execute('SELECT diagnostics_json FROM research_runs WHERE run_id=?', (run,)).fetchone()[0])
+        diagnostic['systemic'] = True
+        db.execute('UPDATE research_runs SET diagnostics_json=? WHERE run_id=?', (json.dumps(diagnostic), run))
     elif kind == 'exhausted':
         db.execute("UPDATE research_runs SET status='failed',error_code='provider_incomplete' WHERE run_id=?", (run,))
     db.commit()
