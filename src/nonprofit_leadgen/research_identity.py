@@ -1,7 +1,7 @@
-"""Descriptive name relationships and explicit local human replay decisions.
+"""Descriptive name relationships, preparation corroboration and human replay.
 
-These functions never accept an identity into canonical storage. Source text is
-untrusted data; only an operator-supplied adjudication can authorize a narrow replay.
+These functions never overwrite canonical identity. Source text is untrusted data;
+historical replay still requires an explicit operator-supplied adjudication.
 """
 import hashlib
 import json
@@ -71,6 +71,143 @@ def classify_names(claimed, reported):
     else:
         result['classification'] = 'material_difference'
     return result
+
+
+def preparation_name_relationship(claimed, reported):
+    """Narrow punctuation variants, without changing historical replay policy."""
+    relation = classify_names(claimed, reported)
+    if relation['classification'] == 'material_difference':
+        # Preserve word boundaries, ampersands, hyphens and every substantive token.
+        clean = lambda s: s.translate(str.maketrans('', '', ".,'"))
+        punctuated = classify_names(clean(claimed), clean(reported))
+        if punctuated['classification'] in ('normalized_equal', 'legal_suffix_variant'):
+            return dict(relation, classification='punctuation_variant')
+    return relation
+
+
+def preparation_name_candidate(db, run_id):
+    """Read-only eligibility for a new attempt's name-only derived verification."""
+    from .research_diagnostics import revalidate, validate_retention, parse_original
+    from .research_schema import validate_dossier
+    from .website_check import research_source_restricted
+    row = db.execute('SELECT * FROM research_runs WHERE run_id=?', (run_id,)).fetchone()
+    if row is None or row['status'] not in ('completed', 'incomplete') or row['error_code'] is not None:
+        raise ValueError('retained name-only research required')
+    diagnostic = json.loads(row['diagnostics_json'])
+    validate_retention(diagnostic)
+    replay = revalidate(db, run_id)
+    errors = replay['errors']
+    if (any(e['code'] != 'identity_name_differs' for e in errors)
+            or bool(errors) != (row['status'] == 'incomplete')
+            or errors != diagnostic['errors']):
+        raise ValueError('independent identity or evidence hold')
+    candidate, evidence, _ = validate_dossier(parse_original(diagnostic['output_text']), diagnostic['citations'])
+    if (candidate != json.loads(row['dossier_json']) or json.loads(row['citations_json']) != diagnostic['citations']
+            or [{k: v for k, v in e.items() if k != 'researched_at'} for e in evidence]
+               != [{k: v for k, v in e.items() if k != 'researched_at'} for e in json.loads(row['evidence_json'])]):
+        raise ValueError('inconsistent retained research')
+    from .research import prepare_input, input_fingerprint
+    current = prepare_input(db, row['organization_id'])
+    claims = dict(diagnostic['identity_claims'])
+    if (row['input_fingerprint'] != input_fingerprint(db, row['organization_id'])
+            or any(claims.get(k) != current.get(k) for k in ('name', 'website'))):
+        raise ValueError('changed organization identity')
+    claims.update({k: current[k] for k in ('city', 'state', 'zip_code') if current.get(k)})
+    if claims.get('name') == candidate['organization_identity']['name']:
+        raise ValueError('no name variation')
+    relation = preparation_name_relationship(claims.get('name'), candidate['organization_identity']['name'])
+    if relation['classification'] not in ('normalized_equal', 'legal_suffix_variant', 'punctuation_variant'):
+        raise ValueError('material or ambiguous name difference')
+    urls = ([e['url'] for e in candidate['evidence']] + [c['url'] for c in diagnostic['citations']]
+            + [p['url'] for p in candidate['investigated_pages']])
+    if not claims.get('website') or any(research_source_restricted(u) for u in urls):
+        raise ValueError('missing domain or restricted evidence')
+    return candidate, claims, relation
+
+
+def name_corroboration_target(run_id, dossier, claims):
+    identity = dossier['organization_identity']
+    evidence = {e['id']: e for e in dossier['evidence']}
+    locality = {k: claims[k] for k in ('city', 'state', 'zip_code') if claims.get(k)}
+    return dict(claim_id=f'run{run_id}-name-corroboration', claim_path='organization_identity.name',
+        category='name_corroboration', priority=0, evidence_ids=identity['evidence_ids'],
+        candidate_source_urls=sorted({evidence[e]['url'] for e in identity['evidence_ids']}),
+        original_claim=dict(claimed=claims['name'], reported=identity['name'], website=claims['website'], locality=locality),
+        claim=(f'The names {claims["name"]!r} and {identity["name"]!r} identify the same business at '
+               f'{claims["website"]}, consistent with imported locality {json.dumps(locality)}. '
+               'The first-party site and an independent third-party listing '
+               'publish the same full street address and telephone for that business, and the listing '
+               'identifies that website. All supplied identity sources agree on domain, address and legal '
+               'form. There is no branch versus parent ambiguity, unrelated business, conflicting '
+               'address, domain or legal form. Missing facts or any ambiguity require insufficient_evidence; '
+               'any conflict requires contradicted. This establishes organization name equivalence only.'))
+
+
+def name_corroboration_supported(row, target, documents):
+    """Acquired publication gates remain independent of the semantic judgment."""
+    from . import verification_checks as checks
+    from .website_check import research_source_restricted
+    if row['status'] != 'supported' or row.get('local_validation') != 'passed':
+        return False
+    docs = {d['document_id']: d for d in documents}
+    host = urlsplit(target['original_claim']['website']).hostname.removeprefix('www.')
+    relevant = [d for d in documents if any(checks.source_matches(d, u) for u in target['candidate_source_urls'])]
+    if (row.get('runtime', {}).get('selected_blocks') != sum(len(d['excerpts']) for d in relevant)
+            or any(d['incomplete'] for d in relevant)):
+        return False  # Omitted context cannot clear an identity hold.
+    def name_text(value):
+        return SPACE.sub(' ', value.translate(str.maketrans('', '', ".,'")).casefold()).strip()
+    reported = name_text(target['original_claim']['reported'])
+    base = re.sub(r' (inc|incorporated|llc|pllc)$', '', reported)
+    legal_forms = set()
+    for text in [reported, *(name_text(x) for d in relevant for x in d['excerpts'])]:
+        for suffix in re.findall(r'(?<!\w)' + re.escape(base) + r' (incorporated|inc|llc|pllc)(?!\w)', text):
+            legal_forms.add('inc' if suffix == 'incorporated' else suffix)
+    if len(legal_forms) > 1:
+        return False
+    first, third = [], []
+    for document_id in {c['document_id'] for c in row['citations']}:
+        doc = docs[document_id]
+        if (doc['incomplete'] or any(research_source_restricted(doc[k]) for k in ('url', 'requested_url'))
+                or any(checks.INJECTION.search(x) for x in doc['excerpts'])):
+            return False
+        stamp = datetime.fromisoformat(doc['retrieved_at'])
+        if stamp.tzinfo is None or stamp > datetime.now(timezone.utc):
+            return False
+        text = '\n'.join(c['quote'] for c in row['citations'] if c['document_id'] == document_id)
+        postal = target['original_claim']['locality'].get('zip_code')
+        if postal and not re.search(r'(?<!\d)' + re.escape(postal) + r'(?!\d)', text):
+            return False
+        # A source must actually name this organization, not merely share a domain.
+        named = any(re.search(r'(?<!\w)' + re.escape(name_text(name)) + r'(?!\w)', name_text(text))
+                    for name in (target['original_claim']['claimed'], target['original_claim']['reported']))
+        if not named:
+            continue
+        phones = {re.sub(r'\D', '', p)[-10:] for p in re.findall(
+            r'(?<!\d)(?:\+?1[ .-]?)?\(?\d{3}\)?[ .-]?\d{3}[ .-]?\d{4}(?!\d)', text)}
+        # Full address meaning and contradictions are checked semantically; require
+        # an acquired street address as well as telephone before considering support.
+        addresses = set()
+        for street in re.findall(r'\b\d+[A-Za-z]?\s+(?:[A-Za-z0-9]+\s+){1,6}'
+                                 r'(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Drive|Dr|Lane|Ln|Way|Court|Ct)\b', text, re.I):
+            address = checks.normalized(street).rstrip('.')
+            for long, short in (('street', 'st'), ('avenue', 'ave'), ('road', 'rd'), ('boulevard', 'blvd'),
+                                ('drive', 'dr'), ('lane', 'ln'), ('court', 'ct')):
+                address = re.sub(r'\b' + long + r'$', short, address)
+            addresses.add(address)
+        item = (phones, addresses)
+        if urlsplit(doc['url']).hostname.removeprefix('www.') == host:
+            published = re.sub(r'\bincorporated\b', 'inc', name_text(text))
+            reported_name = re.sub(r'\bincorporated\b', 'inc', reported)
+            if re.search(r'(?<!\w)' + re.escape(reported_name) + r'(?!\w)', published):
+                first.append(item)
+        else:
+            source_host = urlsplit(doc['url']).hostname.removeprefix('www.')
+            if (not source_host.endswith('.' + host) and not host.endswith('.' + source_host)
+                    and re.search(r'(?<![\w.-])(?:www\.)?' + re.escape(host) + r'(?![\w.-])', text, re.I)):
+                third.append(item)
+    return (len(set().union(*(b for _, b in first + third))) == 1
+            and any(a & c and b & d for a, b in first for c, d in third))
 
 
 def adjudicated_name(row, diagnostic, candidate, adjudication, sources):

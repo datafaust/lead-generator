@@ -84,7 +84,7 @@ def findings(report, name):
     docs = {d['document_id']: d for d in report['sources']}
     claims = []
     for fact in report['supported_factual_subset']['facts']:
-        if fact['category'] in ('contact', 'leader', 'identity'):
+        if fact['category'] in ('contact', 'leader', 'identity', 'name_corroboration'):
             continue
         citations = []
         for ref in fact['source_support']:
@@ -134,7 +134,8 @@ def contacts(report, oid, run, identity, name):
                     channel=dict(kind='email', value=email, purpose='general_inquiry')))
     return rank_candidates(dict(version=1, organization_id=oid, organization_name=name, run_id=run,
         verified_website=identity['website'], identity_status='confirmed', restrictions=[],
-        research_provenance=dict(run_id=run, receipt_path=report['receipt_path'], original_status='completed'),
+        research_provenance=dict(run_id=run, receipt_path=report['receipt_path'],
+            original_status=report.get('input_binding', {}).get('original_status', 'completed')),
         documents=report['sources'][:20], candidates=candidates[:50]))
 
 
@@ -404,18 +405,20 @@ def guard(manifest, row):
 
 
 def stage_result(db, stage, prior, run, oid, name, verification_directory, documents, acquire,
-                 semantic_client, opportunity_client, outreach_client, completion_budget):
+                 semantic_client, opportunity_client, outreach_client, completion_budget, *, corroborate_name=False):
     """Shared M8 stages for isolated evaluation and canonical preparation."""
     if stage == 'verification':
         value = v.verify_research_run(db, run, directory=verification_directory,
             documents=documents, approved_urls=None if acquire else [], semantic=True,
-            semantic_client=semantic_client, semantic_budget=completion_budget)
+            semantic_client=semantic_client, semantic_budget=completion_budget, corroborate_name=corroborate_name)
         if value.get('semantic_stop'):
             stop = value['semantic_stop']
             raise v.SemanticFailure(stop['code'], systemic=stop['systemic'],
                 **({'provider_error': stop['provider_error']} if stop.get('provider_error') else {}))
         if value['status'] in ('failed', 'interrupted'):
             raise v.SemanticFailure('verification_invalid_input_or_receipt', systemic=True)
+        if value['status'] == 'identity_held':
+            raise v.SemanticFailure('organization_name_requires_review', receipt_path=value['receipt_path'])
         if any(v.checks.INJECTION.search(q) for d in value['sources'] for q in d['excerpts']):
             raise ValueError('suspicious_source_instructions')
     elif stage == 'contacts':
