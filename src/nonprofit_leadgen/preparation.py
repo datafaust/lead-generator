@@ -229,7 +229,7 @@ def execute(database, oid, campaign, *, expected_attempt=0, research_settings=No
                     else:
                         value = pipeline.stage_result(db, stage, prior, run, oid, name, root / 'verification',
                             documents, acquire, *clients, .25, corroborate_name=corroborate_name,
-                            retained_revalidation=retained_run is not None)
+                            retained_revalidation=retained_run is not None, qualified_preparation=True)
                     prior[stage] = value
                     packet['stages'][stage] = value
                     packet['stage_hashes'][stage] = digest(value)
@@ -239,7 +239,7 @@ def execute(database, oid, campaign, *, expected_attempt=0, research_settings=No
                     restrictions=pipeline.findings(prior['verification'], name)['restrictions'], contacts=prior['contacts'],
                     opportunity=prior['opportunities'], outreach=prior['outreach'], quality_reviews=[],
                     original_research_status=prior['verification'].get('input_binding', {}).get('original_status', 'completed'),
-                    identity_status='confirmed',
+                    identity_status='provisional' if prior['verification']['status'] == 'identity_provisional' else 'confirmed',
                     provenance=dict(pipeline=VERSION, run_id=run, input_sha256=declaration['identity'], verification=prior['verification']['receipt_path']))
                 if packet.get('revalidation'):
                     payload['provenance']['revalidation'] = packet['revalidation']
@@ -293,7 +293,7 @@ def execute(database, oid, campaign, *, expected_attempt=0, research_settings=No
             return rid
 
 
-def guard(db, row, packet):
+def guard(db, row, packet, *, require_identity=True):
     """Approval/copy binding: canonical identities, unchanged evidence and accounting."""
     prep = db.execute('SELECT * FROM preparation_runs WHERE preparation_run_id=?', (row['preparation_run_id'],)).fetchone()
     declaration = json.loads(prep['settings_json'])
@@ -321,6 +321,8 @@ def guard(db, row, packet):
             (row['contact_id'], candidate['channel']['value'], row['organization_id'])).fetchone():
             raise ValueError('accepted_recipient_association_changed')
     receipt = packet['stages']['verification']
+    if (receipt.get('status') == 'identity_provisional') != (payload.get('identity_status') == 'provisional'):
+        raise ValueError('identity_status_association_changed')
     run = dict(db.execute('SELECT * FROM research_runs WHERE run_id=? AND organization_id=?',
                          (row['research_run_id'], row['organization_id'])).fetchone())
     if (digest(v.load_json(receipt['receipt_path'])) != digest(receipt)
@@ -337,6 +339,18 @@ def guard(db, row, packet):
     if any(r['status'] in ('running', 'interrupted') for r in records(db)):
         raise ValueError('unresolved_preparation')
     reconcile(db)
+    if payload.get('identity_status') == 'provisional':
+        from .research_identity import adjudicated_name
+        from .research_diagnostics import parse_original
+        from .research_schema import validate_dossier
+        diagnostic = json.loads(run['diagnostics_json'])
+        candidate, _, _ = validate_dossier(parse_original(diagnostic['output_text']), diagnostic['citations'])
+        decision = packet.get('identity_decision')
+        confirmed = bool(decision and decision.get('receipt_sha256') == digest(receipt)
+            and decision.get('payload_sha256') == packet['payload_sha256']
+            and adjudicated_name(run, diagnostic, candidate, decision['adjudication'], receipt['sources'], preparation=True))
+        if require_identity and not confirmed:
+            raise ValueError('organization_identity_requires_confirmation')
 
 
 def close_interrupted(database, review_id, revision):

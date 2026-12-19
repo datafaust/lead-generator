@@ -239,7 +239,9 @@ def actionable(db, row):
         return None
     result = dict(row, payload=packet['payload'], revision=packet['revision'],
                   contact_id=packet['candidate_id'], contact_status=packet['contact_status'],
-                  draft_status=packet['draft_status'], prospect_status=row['status'], events=packet['events'])
+                  draft_status=packet['draft_status'], prospect_status=row['status'], events=packet['events'],
+                  identity_receipt=packet['stages'].get('verification') if packet['payload'].get('identity_status') == 'provisional' else None,
+                  identity_decision=packet.get('identity_decision'))
     try:
         preparation.guard(db, row, packet)
         result['hold'] = None
@@ -292,6 +294,10 @@ def apply(db, review_id, form):
                 ({'reject': 'rejected', 'defer': 'deferred', 'resume': 'pending-review'}[action], encoded(packet), now(), now(), review_id))
             db.commit()
             return
+        if form.get('action') in ('identity_confirm', 'identity_reject', 'identity_defer'):
+            decide_identity(db, row, packet, form)
+            db.commit()
+            return
         details = review.apply_action(db, adapted, form, lambda: preparation.guard(db, row, packet))
         action = form.get('action')
         cid = row['contact_id']
@@ -324,3 +330,45 @@ def apply(db, review_id, form):
     except BaseException:
         db.rollback()
         raise
+
+
+def decide_identity(db, row, packet, form):
+    """Local evidence-bound human adjudication; no research or verification dispatch."""
+    from . import preparation
+    from .research_identity import digest, sha256, adjudicated_name
+    from .research_diagnostics import parse_original
+    from .research_schema import validate_dossier
+    from .research import encoded
+    from .verification import now
+    if (int(form.get('revision', '-1')) != packet['revision']
+            or packet['payload'].get('identity_status') != 'provisional'):
+        raise ValueError('identity_decision_not_applicable')
+    preparation.guard(db, row, packet, require_identity=False)
+    rationale, reviewer = form.get('note', '').strip(), form.get('reviewer', '').strip()
+    if not 1 <= len(rationale) <= 1000 or not 1 <= len(reviewer) <= 200:
+        raise ValueError('identity_reviewer_and_rationale_required')
+    run = dict(db.execute('SELECT * FROM research_runs WHERE run_id=?', (row['research_run_id'],)).fetchone())
+    diagnostic = json.loads(run['diagnostics_json'])
+    candidate, _, _ = validate_dossier(parse_original(diagnostic['output_text']), diagnostic['citations'])
+    receipt = packet['stages']['verification']
+    urls = {e['url'] for e in candidate['evidence'] if e['source_type'] == 'first_party'}
+    refs = [dict(document_id=d['document_id'], document_sha256=digest(d), excerpt_index=i,
+                 excerpt_sha256=sha256(text)) for d in receipt['sources'] if d['url'] in urls
+            for i, text in enumerate(d['excerpts'])][:20]
+    disposition = {'identity_confirm': 'approved', 'identity_reject': 'rejected', 'identity_defer': 'unresolved'}[form['action']]
+    adjudication = dict(version=1, scope='identity_name_only', organization_id=row['organization_id'],
+        run_id=run['run_id'], input_sha256=run['input_fingerprint'], output_sha256=sha256(diagnostic['output_text']),
+        diagnostic_sha256=digest(diagnostic), reviewer=reviewer, reviewed_at=now(), rationale=rationale,
+        disposition=disposition, context_confirmed=form.get('identity_context_confirmed') == 'yes',
+        contradictions=[], source_refs=refs)
+    confirmed = adjudicated_name(run, diagnostic, candidate, adjudication, receipt['sources'], preparation=True)
+    if disposition == 'approved' and not confirmed:
+        raise ValueError('identity_confirmation_requires_acquired_name_and_context')
+    decision = dict(adjudication=adjudication, receipt_sha256=digest(receipt), payload_sha256=packet['payload_sha256'])
+    packet.update(identity_decision=decision, revision=packet['revision']+1, approval=None, candidate_id=None,
+                  contact_status='pending-review' if packet['contact_status'] == 'approved' else packet['contact_status'],
+                  draft_status='pending-review' if packet['draft_status'] == 'approved' else packet['draft_status'])
+    packet['events'].append(dict(recorded_at=now(), action=form['action'], details_json=encoded(decision)))
+    status = {'approved': 'pending-review', 'rejected': 'rejected', 'unresolved': 'deferred'}[disposition]
+    db.execute('UPDATE prospect_reviews SET status=?,contact_id=NULL,details_json=?,updated_at=?,reviewed_at=? WHERE prospect_review_id=?',
+               (status, encoded(packet), now(), now(), row['prospect_review_id']))

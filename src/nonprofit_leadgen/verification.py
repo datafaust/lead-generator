@@ -566,10 +566,10 @@ def validate_answer(answer_text, targets, docs, selected, metrics, finish='stop'
 
 def verify_research_run(db, run_id, *, directory='data/verification', documents=(),
                         approved_urls=None, restricted_urls=(), semantic=False, as_of=None, semantic_backend='openrouter',
-                        semantic_budget=None, semantic_client=None, adjudication=None, corroborate_name=False, retained_revalidation=False):
+                        semantic_budget=None, semantic_client=None, adjudication=None, corroborate_name=False, retained_revalidation=False, qualified_preparation=False):
     """Append independent receipt; no DB writes, inference retries or backend fallback."""
     if (type(run_id) is not int or run_id < 1 or type(semantic) is not bool or
-            type(corroborate_name) is not bool or type(retained_revalidation) is not bool or
+            type(qualified_preparation) is not bool or type(corroborate_name) is not bool or type(retained_revalidation) is not bool or
             (corroborate_name or retained_revalidation) and adjudication is not None or
             (approved_urls is not None and (not isinstance(approved_urls,(list,tuple)) or len(approved_urls)>25 or
             any(not isinstance(u,str) or len(u)>2048 for u in approved_urls))) or
@@ -591,7 +591,7 @@ def verify_research_run(db, run_id, *, directory='data/verification', documents=
     databases = list(db.execute('PRAGMA database_list'))
     db_path = str(Path(databases[0][2]).resolve()) if databases[0][2] else ':memory:'
     config = dict(version=VERSION, implementation=IMPLEMENTATION, as_of=as_of, recent_days=365, semantic=semantic,
-        semantic_backend=semantic_backend,
+        semantic_backend=semantic_backend, qualified_preparation=qualified_preparation,
         model=MODEL if semantic_backend=='ollama' else 'openai/gpt-5-mini',
         options=OPTIONS if semantic_backend=='ollama' else dict(reasoning_effort='minimal', tools=False),
         think=False if semantic_backend=='ollama' else None,
@@ -780,10 +780,18 @@ def verify_research_run(db, run_id, *, directory='data/verification', documents=
             accepted = (name_corroboration_supported(row, row['target'], documents)
                         and not any(r['target']['category'] == 'identity' and
                                     r['status'] in ('contradicted', 'source_mismatch') for r in report['receipts']))
+            plausible = (qualified_preparation and not accepted
+                and not any(r['target']['category'] in ('identity', 'name_corroboration')
+                            and r['status'] in ('contradicted', 'source_mismatch', 'invalid_verification_output')
+                            for r in report['receipts'])
+                and name_corroboration_supported(row, row['target'], documents, provisional=True))
             report['name_corroboration'] = dict(accepted=accepted, human_review_status='pending')
+            if plausible:
+                report['name_corroboration']['provisional'] = True
             if not accepted:
-                report['status'] = 'identity_held'
-                report['supported_factual_subset']['facts'] = []
+                report['status'] = 'identity_provisional' if plausible else 'identity_held'
+                if not plausible:
+                    report['supported_factual_subset']['facts'] = []
     except (ValueError, KeyError, TypeError, RecursionError):
         report.update(status='failed', error='Invalid input or research run; no factual subset produced.')
         report['supported_factual_subset']['facts'] = []
