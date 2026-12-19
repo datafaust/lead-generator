@@ -15,6 +15,38 @@ from .website_check import research_source_restricted
 
 RECORD_ERRORS = {'identity_name_differs', 'identity_domain_differs', 'identity_uncertain',
                  'identity_conflicting', 'unknown_evidence_reference'}
+DOSSIER_CONTENT_ERRORS = {'missing_required_field', 'invalid_field_type', 'unexpected_json_structure',
+                         'unexpected_field', 'invalid_enum', 'size_limit', 'length_limit', 'invalid_date',
+                         'invalid_evidence_identifier', 'duplicate_evidence_identifier',
+                         'missing_evidence', 'empty_contact', 'invalid_email'}
+
+
+def rejected_dossier(row, diagnostic):
+    """Classify retained rejection only; never replay or accept historical output."""
+    if row['status'] != 'incomplete' or row['error_code'] != 'dossier_validation_failed':
+        return False
+    try:
+        validate_retention(diagnostic)
+        errors = diagnostic['errors']
+        if not errors or any(e['stage'] != 'dossier_validation' or e['code'] not in DOSSIER_CONTENT_ERRORS
+                             for e in errors):
+            return False
+        # Validation stops at the first error. Inspect URL fields independently so
+        # a content error cannot conceal a later security/source restriction.
+        pending = [diagnostic['candidate_json'], diagnostic['citations']]
+        while pending:
+            value = pending.pop()
+            if isinstance(value, dict):
+                for key, child in value.items():
+                    if key in ('url', 'website') and child != '':
+                        if not safe_url(child) or research_source_restricted(child):
+                            return False
+                    pending.append(child)
+            elif isinstance(value, list):
+                pending.extend(value)
+        return True
+    except (ValueError, TypeError, KeyError, RecursionError):
+        return False
 
 
 def known_cost(value):
@@ -26,6 +58,8 @@ def quarantinable(db, row):
         return False
     try:
         d = json.loads(row['diagnostics_json'])
+        if rejected_dossier(row, d):
+            return True
         validate_retention(d)
         replay = revalidate(db, row['run_id'])
         errors = replay['errors']
@@ -254,14 +288,16 @@ def accounting_scope(db, mode, directories, budget):
 
 
 def settled_content_failure(row, diagnostic):
-    """Financial clearance for rejected Chat output, never acceptance of its contents."""
+    """Financial clearance for rejected output, never acceptance of its contents."""
+    if rejected_dossier(row, diagnostic):
+        return True
     if not isinstance(diagnostic, dict) or diagnostic.get('systemic') or diagnostic.get('security_signal'):
         return False
     completion = diagnostic.get('provider_completion')
     if not isinstance(completion, dict) or completion.get('endpoint') != 'chat/completions':
         return False
     codes = {e.get('code') for e in diagnostic.get('errors', [])}
-    return (row['error_code'] in ('invalid_provider_output', 'provider_incomplete', 'dossier_validation_failed')
+    return (row['error_code'] in ('invalid_provider_output', 'provider_incomplete')
             and bool(codes) and codes <= {
                 'invalid_json', 'missing_structured_output', 'provider_refusal', 'incomplete_provider_output',
                 'missing_required_field', 'invalid_field_type', 'unexpected_json_structure',

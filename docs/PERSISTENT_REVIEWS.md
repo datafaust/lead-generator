@@ -92,6 +92,14 @@ unchanged. Ordinary content failures and abstentions remain visible; missing
 contact/opportunity/evidence never forces a message. Partial packets can be
 deferred or rejected and show the stopped stage. They cannot authorize outreach.
 
+Settled dossier content failures (including invalid publication dates) retain the
+rejected output, citations, actual cost and specific validation code/path in the
+partial review. Safe reconciliation permits an explicit start for an unrelated
+prospect without replaying or accepting that rejected dossier. Unsafe/restricted
+URLs, systemic signals and inconsistent retained artifacts remain holds,
+independently of the first validation error. Authentication and provider credit
+failures stop research preparation even when the rejection was uncharged.
+
 On a completed genuine packet, explicitly accept a supported recommended general
 inquiry contact, save human edits, then confirm evidence, positioning, recipient
 and saved text before approving. Acceptance records an organization-scoped

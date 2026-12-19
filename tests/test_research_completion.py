@@ -169,7 +169,9 @@ def backend_sequence(kinds):
         payload = response(d)
         if kind == 'suffix': d['organization_identity']['name'] += ', Inc.'
         if kind == 'dangling': d['organization_summary']['evidence_ids'].append('missing')
-        if kind == 'unknown': del d['services']
+        if kind == 'missing_field': del d['services']
+        if kind == 'unknown': d['organization_summary']['text'] = 'unresolved\x00output'
+        if kind == 'invalid_date': d['evidence'][0]['published_at'] = '2023-13'
         if kind == 'confusable': d['organization_identity']['name'] = 'Аcme'
         if kind == 'restricted':
             d['organization_summary']['evidence_ids'].append('missing')
@@ -206,7 +208,7 @@ def test_default_stop_and_opt_in_continuation(db, monkeypatch):
     assert len(research.history(db, ids[0])) == 1
 
 
-@pytest.mark.parametrize('kind', ['unknown', 'confusable', 'restricted', 'bad_contact', 'transport', 'incomplete',
+@pytest.mark.parametrize('kind', ['confusable', 'restricted', 'bad_contact', 'transport', 'incomplete',
                                  'nan', 'inf', 'negative', 'overrun', 'unknown_cost'])
 def test_systemic_and_unknown_failures_stop(db, monkeypatch, kind):
     setup_batch(db, monkeypatch)
@@ -216,7 +218,7 @@ def test_systemic_and_unknown_failures_stop(db, monkeypatch, kind):
     assert not reports[0].get('quarantined')
 
 
-@pytest.mark.parametrize('kinds,attempts', [(['suffix']*4, 2), (['suffix', 'good', 'suffix', 'good', 'dangling', 'good'], 5)])
+@pytest.mark.parametrize('kinds,attempts', [(['invalid_date']*4, 2), (['suffix']*4, 2), (['suffix', 'good', 'suffix', 'good', 'dangling', 'good'], 5)])
 def test_quarantine_limits(db, monkeypatch, kinds, attempts):
     setup_batch(db, monkeypatch, len(kinds))
     reports = research.run_batch(db, 'business_paid', SETTINGS, limit=len(kinds),
@@ -398,3 +400,13 @@ def test_retained_systemic_signal_prevents_continuation(db, monkeypatch, signal)
     backend.research = call
     reports = research.run_batch(db, 'business_paid', SETTINGS, limit=4, backend=backend, continue_record_failures=True, accounting_mode='research-only')
     assert len(research.history(db)) == 1 and not reports[0].get('quarantined')
+
+
+@pytest.mark.parametrize('kind', ['missing_field', 'invalid_date'])
+def test_settled_validation_failure_uses_bounded_batch_continuation(db, monkeypatch, kind):
+    setup_batch(db, monkeypatch, 2)
+    reports = research.run_batch(db, 'business_paid', SETTINGS, limit=2,
+        backend=backend_sequence([kind, 'good']), continue_record_failures=True, accounting_mode='research-only')
+    assert reports[0]['quarantined'] and reports[1]['status'] == 'completed'
+    assert cumulative_spend(db) == pytest.approx(.06)
+    assert len(research.history(db)) == 2

@@ -163,7 +163,9 @@ def execute(database, oid, campaign, *, expected_attempt=0, research_settings=No
                                     preparation_name_candidate(db, run)
                             except (ValueError, TypeError, KeyError):
                                 error = db.execute('SELECT error_code FROM research_runs WHERE run_id=?', (run,)).fetchone()[0]
-                                raise v.SemanticFailure(error or 'research_insufficient_evidence', systemic=False,
+                                raise v.SemanticFailure(error or 'research_insufficient_evidence',
+                                    systemic=error not in (None, 'dossier_validation_failed', 'invalid_provider_output',
+                                        'provider_incomplete', 'provider_http_400', 'provider_http_422', 'research_input_limit'),
                                     **({'provider_error': value['metrics']['provider_error']}
                                        if value['metrics'].get('provider_error') else {})) from None
                             else:
@@ -221,6 +223,9 @@ def execute(database, oid, campaign, *, expected_attempt=0, research_settings=No
                     packet['failure']['provider_error'] = exc.diagnostic['provider_error']
                 if isinstance(exc, v.SemanticFailure) and exc.diagnostic.get('receipt_path'):
                     packet['failure']['receipt_path'] = exc.diagnostic['receipt_path']
+                if stage == 'research' and run is not None:
+                    diagnostic = db.execute('SELECT diagnostics_json FROM research_runs WHERE run_id=?', (run,)).fetchone()[0]
+                    packet['failure']['validation_errors'] = (json.loads(diagnostic or 'null') or {}).get('errors', [])
                 save(db, rid, packet)
                 summary = json.loads(db.execute('SELECT summary_json FROM preparation_runs WHERE preparation_run_id=?', (pid,)).fetchone()[0])
                 summary.update(packet['failure'])

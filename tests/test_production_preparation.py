@@ -624,3 +624,93 @@ def test_supported_subset_reaches_outreach_with_partial_unsupported_and_unassess
             assert evidence['claims']
             assert all(c['claim_id'] in {f['claim_id'] for f in facts} for c in evidence['claims'])
     assert app.test_client().get('/reviews/1/copy').status_code == 409
+
+
+@pytest.mark.parametrize('problem', ['date', 'missing_field', 'duplicate_id', 'email', 'missing_evidence'])
+def test_settled_dossier_rejection_isolated_and_diagnostic_visible(production, monkeypatch, problem):
+    from nonprofit_leadgen import research_continuation as continuation
+    from nonprofit_leadgen.research_openrouter import OpenRouterBackend
+    from test_research import chat_response, mocked_session, dossier
+    app, path, ids, backend, transport = production
+    data = dossier()
+    if problem == 'date':
+        data['evidence'].append(dict(data['evidence'][0], id='e2', published_at='2023-13'))
+    elif problem == 'missing_field':
+        del data['services']
+    elif problem == 'duplicate_id':
+        data['evidence'] *= 2
+    elif problem == 'email':
+        data['professional_contacts'][0]['email'] = 'invalid@'
+    else:
+        data['services'][0]['evidence_ids'] = []
+    body = chat_response(data)
+    body['usage']['cost'] = .010574
+    session = mocked_session(body)
+    app.config['PREPARATION_DEPENDENCIES']['research_backend'] = OpenRouterBackend(session)
+    # Accounting must use the original rejection, not replay historical validation.
+    original_revalidate = continuation.revalidate
+    monkeypatch.setattr(continuation, 'revalidate', lambda *a, **k: pytest.fail('replayed rejected output'))
+    assert start(app, ids[0]).status_code == 303
+    row, saved = packet(path)
+    assert saved['failure']['systemic'] is False
+    assert saved['failure']['code'] == 'dossier_validation_failed'
+    error = saved['failure']['validation_errors'][0]
+    assert error['code'] == dict(date='invalid_date', missing_field='missing_required_field',
+        duplicate_id='duplicate_evidence_identifier', email='invalid_email', missing_evidence='missing_evidence')[problem]
+    if problem == 'date':
+        assert error['path'] == 'evidence[1].published_at'
+    page = app.test_client().get('/reviews/1').data
+    assert error['code'].encode() in page and error['path'].encode() in page
+    assert not transport.posts and session.request.call_count == 1
+    with closing(connect(path)) as db:
+        original = dict(db.execute('SELECT * FROM research_runs').fetchone())
+        assert original['status'] == 'incomplete' and original['dossier_json'] is None
+        assert json.loads(original['diagnostics_json'])['output_text'] == body['choices'][0]['message']['content']
+        assert json.loads(original['citations_json'])
+        assert p.reconcile(db) == .010574
+        assert db.execute('SELECT status FROM preparation_runs').fetchone()[0] == 'failed'
+    # Browsing and stale starts never retry the paid failure.
+    assert start(app, ids[0]).status_code == 409
+    assert session.request.call_count == 1
+    monkeypatch.setattr(continuation, 'revalidate', original_revalidate)
+    app.config['PREPARATION_DEPENDENCIES']['research_backend'] = backend
+    assert start(app, ids[1]).status_code == 303
+    assert packet(path, 2)[0]['draft_id'] and backend.research.call_count == 1
+    with closing(connect(path)) as db:
+        assert dict(db.execute('SELECT * FROM research_runs WHERE run_id=?', (row['research_run_id'],)).fetchone()) == original
+        assert p.reconcile(db) > .010574
+
+
+@pytest.mark.parametrize('hold', ['unknown_cost', 'overrun', 'unsafe_url', 'restricted', 'systemic',
+                                 'security', 'snapshot', 'database', 'auth', 'transport'])
+def test_dossier_failure_does_not_clear_financial_or_systemic_holds(production, hold):
+    from nonprofit_leadgen.research_openrouter import OpenRouterBackend
+    from test_research import chat_response, mocked_session, dossier
+    app, path, ids, _, transport = production
+    data = dossier()
+    data['evidence'][0]['published_at'] = '2023-13'
+    if hold == 'unsafe_url':
+        data['investigated_pages'][0]['url'] = 'http://127.0.0.1/'
+    if hold == 'restricted':
+        data['investigated_pages'][0]['url'] = 'https://www.yelp.com/biz/example'
+    body = chat_response(data)
+    if hold == 'unknown_cost': body['usage'].pop('cost')
+    if hold == 'overrun': body['usage']['cost'] = .26
+    session = mocked_session(body, status=401 if hold == 'auth' else 200)
+    backend = OpenRouterBackend(session)
+    original = backend.research
+    def call(identity, settings):
+        if hold == 'database': raise OSError('synthetic database failure')
+        if hold == 'transport': raise p.research.ResearchError('provider_transport_error', uncertain=True)
+        result = original(identity, settings)
+        if hold in ('systemic', 'security'):
+            result.diagnostics['systemic' if hold == 'systemic' else 'security_signal'] = True
+        if hold == 'snapshot': result.diagnostics['output_text'] += ' '
+        return result
+    backend.research = call
+    dependencies = app.config['PREPARATION_DEPENDENCIES']
+    dependencies['research_backend'] = backend
+    assert start(app, ids[0]).status_code == 303
+    assert packet(path)[1]['failure']['systemic'] is True
+    assert start(app, ids[1]).status_code == 409
+    assert not transport.posts
