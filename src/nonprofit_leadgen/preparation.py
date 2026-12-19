@@ -70,7 +70,7 @@ def save(db, rid, packet):
 
 
 def execute(database, oid, campaign, *, expected_attempt=0, research_settings=None,
-            research_backend=None, completion_transport=None, documents=(), acquire=True):
+            research_backend=None, completion_transport=None, documents=(), acquire=True, retained_review_id=None, retained_revision=None):
     """One explicit start, one prospect, no implicit retry or paid browsing.
 
     Each attempt retains all stage outputs; all-history reconciliation precedes
@@ -104,6 +104,22 @@ def execute(database, oid, campaign, *, expected_attempt=0, research_settings=No
             except (ValueError, OSError, TypeError):
                 raise ValueError('preparation_accounting_hold') from None
             member = db.execute('SELECT profile_version FROM campaign_memberships WHERE organization_id=? AND campaign_id=?', (oid, campaign)).fetchone()
+            retained_run = None
+            if retained_review_id is not None:
+                source = db.execute('SELECT * FROM prospect_reviews WHERE prospect_review_id=? AND organization_id=?',
+                                    (retained_review_id, oid)).fetchone()
+                from .persistent_reviews import synthetic_record, object_json
+                source_prep = db.execute('SELECT * FROM preparation_runs WHERE preparation_run_id=?',
+                                        (source['preparation_run_id'],)).fetchone() if source else None
+                source_packet = object_json(source['details_json']) if source else {}
+                if (not source_prep or source_prep['campaign_id'] != campaign
+                        or source_prep['status'] not in ('failed', 'completed')
+                        or source['status'] != 'pending-review'
+                        or source_packet.get('revision', 0) != retained_revision
+                        or synthetic_record(source_packet, object_json(source_prep['settings_json']))
+                        or source['research_run_id'] is None):
+                    raise ValueError('invalid_retained_revalidation_request')
+                retained_run = source['research_run_id']
             # Publish intent and a reviewable packet before any external operation.
             with db:
                 pid = db.execute('''INSERT INTO preparation_runs(campaign_id,campaign_version,started_at,status)
@@ -120,10 +136,16 @@ def execute(database, oid, campaign, *, expected_attempt=0, research_settings=No
                     VALUES(?,?,?,?,?)''', (oid, pid, v.now(), v.now(), research.encoded(packet))).lastrowid
             clients = (client, OpportunityAnalyzer(root, .25, completion_transport), OutreachGenerator(root, .25, completion_transport))
 
+            retained_binding = None
+
             def gate(reservation=0):
                 if (research.input_fingerprint(db, oid) != declaration['identity']
                         or not research.check_authorization(db, oid, campaign, config)['allowed']):
                     raise ValueError('current_eligibility_or_identity_hold')
+                if retained_binding is not None:
+                    current_run = db.execute('SELECT * FROM research_runs WHERE run_id=?', (retained_run,)).fetchone()
+                    if not current_run or digest(dict(current_run)) != retained_binding:
+                        raise ValueError('retained_research_changed')
                 spent = reconcile(db)
                 checkpoint(db, pid)
                 if spent + reservation > before + config.batch_budget + 1e-9:
@@ -141,7 +163,37 @@ def execute(database, oid, campaign, *, expected_attempt=0, research_settings=No
                     packet['active_stage'] = stage
                     save(db, rid, packet)
                     gate()
-                    if stage == 'research':
+                    if stage == 'research' and retained_run is not None:
+                        from .research_reuse import candidate
+                        from .research_diagnostics import VALIDATOR_VERSION, issue
+                        run = retained_run
+                        with db:
+                            db.execute('UPDATE prospect_reviews SET research_run_id=? WHERE prospect_review_id=?', (run, rid))
+                        packet['revalidation'] = dict(run_id=run, source_review_id=retained_review_id,
+                            source_revision=retained_revision, validator_version=VALIDATOR_VERSION,
+                            recorded_at=v.now(), outcome='started', promoted=False,
+                            original_run_sha256=digest(dict(db.execute('SELECT * FROM research_runs WHERE run_id=?', (run,)).fetchone())))
+                        save(db, rid, packet)
+                        try:
+                            dossier, _, _, replay = candidate(db, run, oid, campaign)
+                        except (ValueError, TypeError, KeyError, RecursionError) as exc:
+                            code = str(exc) if str(exc) in (
+                                'retained_validation_failure_required', 'incompatible_retained_research',
+                                'stale_retained_research', 'retained_provenance_changed', 'retained_identity_changed',
+                                'inconsistent_retained_research', 'restricted_retained_source') else 'unsafe_retained_artifact'
+                            packet['revalidation'].update(outcome='failed', errors=[
+                                issue('retention', code, '$', 'Retained output is not eligible for reuse.')])
+                            raise v.SemanticFailure(code, systemic=code in (
+                                'unsafe_retained_artifact', 'inconsistent_retained_research',
+                                'retained_provenance_changed')) from None
+                        packet['revalidation'].update(replay)
+                        packet['revalidation']['recorded_at'] = v.now()
+                        save(db, rid, packet)
+                        if dossier is None:
+                            raise v.SemanticFailure('retained_revalidation_failed')
+                        retained_binding = replay['original_run_sha256']
+                        value = dict(run_id=run, reused=True, revalidation=packet['revalidation'])
+                    elif stage == 'research':
                         applicable = [r for r in research.history(db, oid) if r['status'] == 'completed'
                                       and r['input_fingerprint'] == declaration['identity'] and r['campaign_id'] == campaign
                                       and json.loads(r['dossier_json'])['organization_identity']['name'] == name]
@@ -176,7 +228,8 @@ def execute(database, oid, campaign, *, expected_attempt=0, research_settings=No
                             db.execute('UPDATE prospect_reviews SET research_run_id=? WHERE prospect_review_id=?', (run, rid))
                     else:
                         value = pipeline.stage_result(db, stage, prior, run, oid, name, root / 'verification',
-                            documents, acquire, *clients, .25, corroborate_name=corroborate_name)
+                            documents, acquire, *clients, .25, corroborate_name=corroborate_name,
+                            retained_revalidation=retained_run is not None)
                     prior[stage] = value
                     packet['stages'][stage] = value
                     packet['stage_hashes'][stage] = digest(value)
@@ -188,6 +241,8 @@ def execute(database, oid, campaign, *, expected_attempt=0, research_settings=No
                     original_research_status=prior['verification'].get('input_binding', {}).get('original_status', 'completed'),
                     identity_status='confirmed',
                     provenance=dict(pipeline=VERSION, run_id=run, input_sha256=declaration['identity'], verification=prior['verification']['receipt_path']))
+                if packet.get('revalidation'):
+                    payload['provenance']['revalidation'] = packet['revalidation']
                 packet.update(payload=payload, payload_sha256=digest(payload), active_stage=None,
                     contact_status='pending-review' if review.approvable_contacts(payload) else 'missing')
                 original, draft_id = prior['outreach'], None
@@ -225,7 +280,8 @@ def execute(database, oid, campaign, *, expected_attempt=0, research_settings=No
                     packet['failure']['receipt_path'] = exc.diagnostic['receipt_path']
                 if stage == 'research' and run is not None:
                     diagnostic = db.execute('SELECT diagnostics_json FROM research_runs WHERE run_id=?', (run,)).fetchone()[0]
-                    packet['failure']['validation_errors'] = (json.loads(diagnostic or 'null') or {}).get('errors', [])
+                    packet['failure']['validation_errors'] = (packet.get('revalidation') or
+                        json.loads(diagnostic or 'null') or {}).get('errors', [])
                 save(db, rid, packet)
                 summary = json.loads(db.execute('SELECT summary_json FROM preparation_runs WHERE preparation_run_id=?', (pid,)).fetchone()[0])
                 summary.update(packet['failure'])
@@ -272,6 +328,12 @@ def guard(db, row, packet):
             or research.input_fingerprint(db, row['organization_id']) != declaration['identity']
             or not research.check_authorization(db, row['organization_id'], prep['campaign_id'], ResearchSettings(**declaration['settings']))['allowed']):
         raise ValueError('current_evidence_or_eligibility_hold')
+    if packet.get('revalidation'):
+        from .research_reuse import candidate
+        dossier, _, _, replay = candidate(db, row['research_run_id'], row['organization_id'], prep['campaign_id'])
+        if (dossier is None or replay != receipt['input_binding']['revalidation']
+                or replay['original_run_sha256'] != packet['revalidation']['original_run_sha256']):
+            raise ValueError('retained_revalidation_changed')
     if any(r['status'] in ('running', 'interrupted') for r in records(db)):
         raise ValueError('unresolved_preparation')
     reconcile(db)
