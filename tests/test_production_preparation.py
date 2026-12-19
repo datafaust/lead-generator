@@ -81,6 +81,40 @@ def test_normal_end_to_end_review_edit_approve_copy_and_reopen(production):
     assert packet(path)[0]['status'] == 'pending-review'
 
 
+@pytest.mark.parametrize('published', ['2023-04', '2023', '', '2026-11-01', '2027-01'])
+def test_publication_precision_continues_normal_preparation(production, published):
+    from test_research import response
+    from nonprofit_leadgen.research_openrouter import parse_response
+    app, path, ids, backend, transport = production
+    original = backend.research.side_effect
+    retained = []
+    def partial_date(identity, settings):
+        data = original(identity, settings).dossier
+        data['evidence'][0]['published_at'] = published
+        data['recent_activity'] = [dict(text='Published announcement', kind='source_reported', evidence_ids=['e1'])]
+        body = response(data)
+        retained.append(body['output'][0]['content'][0]['text'])
+        result = parse_response(body)
+        result.metrics['retry_count'] = 0
+        return result
+    backend.research.side_effect = partial_date
+    assert start(app, ids[0]).status_code == 303
+    row, saved = packet(path)
+    assert row['draft_id'] and set(saved['stages']) == {'research', 'verification', 'contacts', 'opportunities', 'outreach'}
+    assert backend.research.call_count == 1 and transport.posts
+    recent = next(r for r in saved['stages']['verification']['receipts'] if r['target']['category'] == 'recent_activity')
+    assert recent['status'] != 'supported'  # Dossier dates cannot date the undated source excerpt.
+    with closing(connect(path)) as db:
+        research = db.execute('SELECT * FROM research_runs WHERE run_id=?', (row['research_run_id'],)).fetchone()
+        assert research['status'] == 'completed'
+        assert json.loads(research['dossier_json'])['evidence'][0]['published_at'] == published
+        assert json.loads(research['evidence_json'])[0]['published_at'] == published
+        assert json.loads(research['diagnostics_json'])['output_text'] == retained[0]
+        assert json.loads(research['citations_json'])
+        assert not db.execute('SELECT 1 FROM contacts').fetchone()
+    assert app.test_client().get('/reviews/1/copy').status_code == 409
+
+
 def test_explicit_subsequent_attempt_reuses_research_and_retains_all_results(production):
     app, path, ids, backend, transport = production
     assert start(app, ids[0]).status_code == 303

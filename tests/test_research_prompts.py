@@ -84,3 +84,11 @@ def test_production_prompt_excludes_evaluation_answers():
     text = research_prompt('organization-research-3','2026-12-04')
     assert all(value not in text for value in ('A Better Balance','abetterbalance.org',
         'Steven Toledo','Rachel Sica','Alisha Ramkaran','Inimai Chettiar'))
+
+
+def test_current_prompt_preserves_publication_precision_and_temporal_uncertainty():
+    text = research_prompt('organization-research-3', '2026-12-04')
+    assert 'YYYY, YYYY-MM, YYYY-MM-DD or empty' in text
+    assert 'never invent missing months or days' in text
+    assert 'Publication recency does not establish event' in text
+    assert 'Never substitute event, retrieval or customer-review dates' in text
