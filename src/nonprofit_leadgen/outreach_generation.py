@@ -6,7 +6,7 @@ import re
 from .opportunity_analysis import prepare_input
 from .research_schema import _shape, obj, array, string
 from .verification import checks, write_json, SemanticFailure
-from .verification_openrouter import OpenRouterVerifier, completion_payload, completion_reservation
+from .verification_openrouter import OpenRouterVerifier, CompletionStructureError, completion_payload, completion_reservation
 
 VERSION = 'outreach-pilot-2'
 POSITIONING = ('Fausto is founder of Queens Tech Bros LLC and a Queens-based software '
@@ -72,29 +72,29 @@ def reservation(bundle):
 def validate_output(text, bundle, metrics):
     request_content(bundle)
     if not isinstance(text, str) or len(text.encode()) > 10000:
-        raise ValueError('oversized_draft')
+        raise CompletionStructureError('oversized_draft')
     def unique(pairs):
         result = {}
         for key, value in pairs:
             if key in result:
-                raise ValueError('duplicate_draft_key')
+                raise CompletionStructureError('duplicate_draft_key')
             result[key] = value
         return result
     a = json.loads(text, object_pairs_hook=unique)
     _shape(a, SCHEMA)
+    if UNSAFE.search(a['subject'] + '\n' + a['body']) or checks.INJECTION.search(a['body']):
+        raise ValueError('invalid_draft_content_or_reference')
     if (a['organization'] != bundle['evidence']['organization']
             or a['opportunity_reference'] != bundle['opportunity_reference']):
-        raise ValueError('foreign_organization_or_opportunity')
+        raise CompletionStructureError('foreign_organization_or_opportunity')
     claims = {c['claim_id']:c for c in bundle['evidence']['claims']}
     ids = a['evidence_ids']
     if a['abstention_reason'].strip():
         if a['subject'] or a['body'] or ids:
-            raise ValueError('abstention_contains_draft')
+            raise CompletionStructureError('abstention_contains_draft')
     elif (not ids or len(set(ids)) != len(ids) or set(ids) - claims.keys()
-          or not a['subject'].strip() or '\n' in a['subject'] or '\r' in a['subject']
-          or UNSAFE.search(a['subject'] + '\n' + a['body'])
-          or checks.INJECTION.search(a['body'])):
-        raise ValueError('invalid_draft_content_or_reference')
+          or not a['subject'].strip() or '\n' in a['subject'] or '\r' in a['subject']):
+        raise CompletionStructureError('invalid_draft_content_or_reference')
     elif not a['body'].strip() or len(a['body'].split()) > 125 or a['body'].count('?') != 1:
         raise SemanticFailure('draft_quality_rejected', systemic=False)
     return dict(answer=a, metrics=metrics, supporting_evidence=[claims[i] for i in ids],
@@ -109,8 +109,10 @@ class OutreachGenerator(OpenRouterVerifier):
         def validate(text, metrics):
             try:
                 return validate_output(text, bundle, metrics)
-            except (ValueError, KeyError, TypeError, RecursionError):
+            except (ValueError, KeyError, TypeError, RecursionError) as exc:
                 write_json(self.directory.parent / ('rejected-' + hashlib.sha256(content.encode()).hexdigest() + '.json'),
-                           dict(output_text=text[:10000], metrics=metrics, human_review_required=True))
+                           dict(output_text=text[:10000], metrics=metrics, human_review_required=True,
+                                validation_reason=str(exc) if isinstance(exc, CompletionStructureError) else 'invalid_outreach_output',
+                                accepted=False))
                 raise
         return self._complete(content, PROMPT, SCHEMA, validate)

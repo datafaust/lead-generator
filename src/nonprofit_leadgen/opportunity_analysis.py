@@ -114,20 +114,20 @@ def reservation(bundle):
 
 
 def validate_output(text, bundle, metrics):
+    clean = prepare_input(bundle)
     if not isinstance(text, str) or len(text.encode()) > 40000:
-        raise ValueError('oversized_opportunity_output')
+        raise CompletionStructureError('oversized_opportunity_output')
     def unique(pairs):
         result = {}
         for k, value in pairs:
             if k in result:
-                raise ValueError('duplicate_output_key')
+                raise CompletionStructureError('duplicate_output_key')
             result[k] = value
         return result
     answer = json.loads(text, object_pairs_hook=unique)
     _shape(answer, SCHEMA)
-    clean = prepare_input(bundle)
     if answer['organization'] != clean['organization'] or not answer['selection_rationale'].strip():
-        raise ValueError('organization_or_rationale_mismatch')
+        raise CompletionStructureError('organization_or_rationale_mismatch')
     claims = {c['claim_id']:c for c in clean['claims']}
     titles = set()
     for rank, opportunity in enumerate(answer['opportunities'], 1):
@@ -138,7 +138,7 @@ def validate_output(text, bundle, metrics):
                 or opportunity['title'].casefold() in titles
                 or not opportunity['dependencies']
                 or any(not x.strip() for x in opportunity.values() if isinstance(x, str))):
-            raise ValueError('invalid_opportunity_rank_reference_or_content')
+            raise CompletionStructureError('invalid_opportunity_rank_reference_or_content')
         titles.add(opportunity['title'].casefold())
     # Facts and source references are copied locally, never generated or paraphrased.
     return dict(answer=answer, metrics=metrics, observed_source_reported_facts=clean['claims'],
