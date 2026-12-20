@@ -361,7 +361,7 @@ def decide_identity(db, row, packet, form):
         diagnostic_sha256=digest(diagnostic), reviewer=reviewer, reviewed_at=now(), rationale=rationale,
         disposition=disposition, context_confirmed=form.get('identity_context_confirmed') == 'yes',
         contradictions=[], source_refs=refs)
-    confirmed = disposition == 'approved' and packet['payload']['identity_status'] != 'conflicting' and adjudicated_name(run, diagnostic, candidate, adjudication, receipt['sources'], preparation=True,
+    confirmed = disposition == 'approved' and packet['payload']['identity_status'] != 'conflicting' and adjudicated_name(run, diagnostic, candidate, adjudication, receipt['sources'], preparation=True, supporting_rows=receipt['receipts'],
         locality={k: val for k, val in preparation.research.prepare_input(db, row['organization_id']).items() if k in ('city', 'state', 'zip_code')})
     if disposition == 'approved' and not confirmed:
         raise ValueError('identity_confirmation_requires_acquired_name_and_context')

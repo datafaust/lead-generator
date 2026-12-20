@@ -133,21 +133,33 @@ def name_corroboration_target(run_id, dossier, claims):
         category='name_corroboration', priority=0, evidence_ids=identity['evidence_ids'],
         candidate_source_urls=sorted({evidence[e]['url'] for e in identity['evidence_ids']}),
         original_claim=dict(claimed=claims['name'], reported=identity['name'], website=claims.get('website', ''), locality=locality),
-        claim=(f'The names {claims["name"]!r} and {identity["name"]!r} identify the same business at '
-               f'{claims.get("website") or "an unverified or unavailable website"}, consistent with imported locality {json.dumps(locality)}. '
-               'The first-party site and an independent third-party listing '
-               'publish the same full street address and telephone for that business, and the listing '
-               'identifies that website. All supplied identity sources agree on domain, address and legal '
-               'form. There is no branch versus parent ambiguity, unrelated business, conflicting '
-               'address, domain or legal form. Missing facts or any ambiguity require insufficient_evidence; '
-               'any conflict requires contradicted. Also describe partial support from independent '
-               'commercial or professional publishers that name the business and agree on full address '
-               'and available phone, even without first-party website evidence. Such evidence is '
-               'provisional association only, never verified website ownership. '
-               'This establishes organization name equivalence only.'))
+        claim=(f'Assess whether {claims["name"]!r} and {identity["name"]!r} identify the same business, '
+               f'consistent with imported locality {json.dumps(locality)} and website {claims.get("website")!r}. '
+               'Full support requires first-party and independent third-party publication of the same '
+               'full street address and telephone, with the listing identifying that website. '
+               'Report partial support when independent commercial or professional publishers name '
+               'the business and agree on full address, locality and available telephone without '
+               'first-party website evidence. This supports provisional association, never verified '
+               'website ownership. Missing website ownership alone is not a contradiction. '
+               'Conflicting names, legal forms, addresses, phones or domains, branch versus parent '
+               'ambiguity, or unrelated businesses require explicit explanation; material conflict '
+               'requires contradicted. Missing association evidence requires insufficient_evidence.'))
 
 
-def name_corroboration_supported(row, target, documents, *, provisional=False):
+def street_addresses(text):
+    from .verification_checks import normalized
+    addresses = set()
+    for street in re.findall(r'(?<![\w-])\d+(?:-\d+)?[A-Za-z]?\s+(?:[A-Za-z0-9]+[ \t]+){1,6}'
+                             r'(?:Street|St|Avenue|Ave|Av|Road|Rd|Boulevard|Blvd|Drive|Dr|Lane|Ln|Way|Court|Ct)\b', text, re.I):
+        address = normalized(street).rstrip('.')
+        for long, short in (('street', 'st'), ('avenue', 'ave'), ('av', 'ave'), ('road', 'rd'),
+                            ('boulevard', 'blvd'), ('drive', 'dr'), ('lane', 'ln'), ('court', 'ct')):
+            address = re.sub(r'\b' + long + r'$', short, address)
+        addresses.add(address)
+    return addresses
+
+
+def name_corroboration_supported(row, target, documents, *, provisional=False, supporting_rows=()):
     """Acquired publication gates remain independent of the semantic judgment.
 
     Provisional preparation uses all acquired relevant blocks for a plausible
@@ -162,10 +174,53 @@ def name_corroboration_supported(row, target, documents, *, provisional=False):
         return False
     docs = {d['document_id']: d for d in documents}
     host = (urlsplit(target['original_claim']['website']).hostname or '').removeprefix('www.')
-    relevant = [d for d in documents if any(checks.source_matches(d, u) for u in target['candidate_source_urls'])]
-    if (row.get('runtime', {}).get('selected_blocks') != sum(len(d['excerpts']) for d in relevant)
-            or any(d['incomplete'] for d in relevant)):
-        return False  # Omitted context cannot clear an identity hold.
+    urls = set(target['candidate_source_urls'])
+    # Reuse publication evidence, never another claim's conclusion about identity.
+    # Only original identity/location claims and their own bound citations qualify.
+    for support in supporting_rows:
+        t = support['target']
+        if not (t['category'] == 'identity' or t['claim_path'].startswith('locations[')):
+            continue
+        if support['status'] in ('contradicted', 'source_mismatch'):
+            return False
+        if support['status'] != 'supported':
+            continue
+        for citation in support['citations']:
+            doc = docs.get(citation['document_id'])
+            index = citation['excerpt_index']
+            if (doc and 0 <= index < len(doc['excerpts']) and citation['quote'] == doc['excerpts'][index]
+                    and any(checks.source_matches(doc, u) for u in t['candidate_source_urls'])):
+                urls.update(u for u in t['candidate_source_urls'] if checks.source_matches(doc, u))
+    relevant = [d for d in documents if any(checks.source_matches(d, u) for u in urls)]
+    if not relevant or any(d['incomplete'] for d in relevant):
+        return False  # Incomplete acquisition differs from bounded semantic selection.
+    locality = target['original_claim']['locality']
+    def local_text(value):
+        return re.sub(r'\bnew york\b', 'ny', value.casefold())
+    def matches_locality(text):
+        return all(locality.get(k) and re.search(
+            r'(?<!\w)' + re.escape(local_text(locality[k]).split('-')[0] if k == 'zip_code'
+                                    else local_text(locality[k])) + r'(?!\w)', local_text(text))
+            for k in ('city', 'state', 'zip_code'))
+    # Compact Queens numbers are equivalent only with an explicitly hyphenated
+    # counterpart on the same street and matching imported NY locality/ZIP.
+    hyphenated = set()
+    for doc in relevant:
+        text = '\n'.join(doc['excerpts'])
+        if (local_text(locality.get('state', '')) == 'ny'
+                and re.fullmatch(r'11\d{3}(?:-\d{4})?', locality.get('zip_code', ''))
+                and matches_locality(text)):
+            hyphenated.update(street_addresses(text))
+    def addresses_in(text):
+        addresses = street_addresses(text)
+        if matches_locality(text):
+            for address in list(addresses):
+                equivalents = [counterpart for counterpart in hyphenated
+                    if '-' in counterpart.split(' ', 1)[0] and address == counterpart.replace('-', '', 1)]
+                if len(equivalents) == 1:
+                    addresses.remove(address)
+                    addresses.add(equivalents[0])
+        return addresses
     def name_text(value):
         return SPACE.sub(' ', value.translate(str.maketrans('', '', ".,'")).casefold()).strip()
     reported = name_text(target['original_claim']['reported'])
@@ -176,57 +231,60 @@ def name_corroboration_supported(row, target, documents, *, provisional=False):
             legal_forms.add('inc' if suffix == 'incorporated' else suffix)
     if len(legal_forms) > 1:
         return False
-    if provisional and any(re.search(r'\b(branch|parent|subsidiary|separate business)\b', x, re.I)
+    if any(re.search(r'\b(branch|parent|subsidiary|separate business)\b', x, re.I)
                            for d in relevant for x in d['excerpts']):
         return False
-    first, third, independent, observed, units = [], [], [], [], set()
-    citations = ([dict(document_id=d['document_id'], quote=x) for d in relevant for x in d['excerpts']]
-                 if provisional else row['citations'])
-    for document_id in {c['document_id'] for c in citations}:
-        doc = docs[document_id]
+    first, third, independent, observed, units, websites = [], [], [], [], set(), set()
+    for doc in relevant:
+        document_id = doc['document_id']
         if (doc['incomplete'] or any(research_source_restricted(doc[k]) for k in ('url', 'requested_url'))
                 or any(checks.INJECTION.search(x) for x in doc['excerpts'])):
             return False
         stamp = datetime.fromisoformat(doc['retrieved_at'])
         if stamp.tzinfo is None or not 0 <= (datetime.now(timezone.utc) - stamp).days <= 365:
             return False
-        text = '\n'.join(c['quote'] for c in citations if c['document_id'] == document_id)
+        text = '\n'.join(doc['excerpts'])
         postal = target['original_claim']['locality'].get('zip_code')
-        if postal and not re.search(r'(?<!\d)' + re.escape(postal) + r'(?!\d)', text):
+        if postal and not re.search(r'(?<!\d)' + re.escape(postal.split('-')[0]) + r'(?!\d)', text):
             return False
         # A source must actually name this organization, not merely share a domain.
         named = any(re.search(r'(?<!\w)' + re.escape(name_text(name)) + r'(?!\w)', name_text(text))
                     for name in (target['original_claim']['claimed'], target['original_claim']['reported']))
         if not named:
             continue
+        websites.update((urlsplit(u.rstrip('.,')).hostname or '').removeprefix('www.')
+                        for u in re.findall(r'\bwebsite:\s*(https?://[^\s]+)', text, re.I))
+        if len(websites) > 1 or host and any(site != host for site in websites):
+            return False
         phones = {re.sub(r'\D', '', p)[-10:] for p in re.findall(
             r'(?<!\d)(?:\+?1[ .-]?)?\(?\d{3}\)?[ .-]?\d{3}[ .-]?\d{4}(?!\d)', text)}
         # Full address meaning and contradictions are checked semantically; require
         # an acquired street address as well as telephone before considering support.
-        addresses = set()
-        for street in re.findall(r'\b\d+[A-Za-z]?\s+(?:[A-Za-z0-9]+\s+){1,6}'
-                                 r'(?:Street|St|Avenue|Ave|Road|Rd|Boulevard|Blvd|Drive|Dr|Lane|Ln|Way|Court|Ct)\b', text, re.I):
-            address = checks.normalized(street).rstrip('.')
-            for long, short in (('street', 'st'), ('avenue', 'ave'), ('road', 'rd'), ('boulevard', 'blvd'),
-                                ('drive', 'dr'), ('lane', 'ln'), ('court', 'ct')):
-                address = re.sub(r'\b' + long + r'$', short, address)
-            addresses.add(address)
+        for block in doc['excerpts']:
+            if (street_addresses(block) and re.search(r'\b\d{5}(?:-\d{4})?\b', block)
+                    and not matches_locality(block)):
+                return False  # A matching city elsewhere cannot repair a conflicting address.
+        addresses = addresses_in(text)
         item = (phones, addresses)
         observed.append(item)
-        units.update(re.findall(r'\b(?:suite|ste|unit)\.?\s*#?\s*([A-Za-z0-9-]+)\b', text.casefold()))
+        units.update(re.findall(r'\b(?:suite|ste|unit|apartment|apt)\.?\s*#?\s*([A-Za-z0-9-]+)\b', text.casefold()))
         source_host = (urlsplit(doc['url']).hostname or '').removeprefix('www.')
         # A professional publisher must describe its relationship to this business.
         # Different URLs or generic directory entries alone are not corroboration.
         professional = re.search(r'\b(?:appointed|authorized|independent(?: insurance)?) (?:agent|agency)\b|'
                                  r'\b(?:member of|licensed (?:agency|broker|professional)|registered with|agent representing)\b', text, re.I)
-        locality = target['original_claim']['locality']
-        full_locality = all(locality.get(k) and re.search(
-            r'(?<!\w)' + re.escape(locality[k]) + r'(?!\w)', text, re.I)
-            for k in ('city', 'state', 'zip_code'))
+        full_locality = matches_locality(text)
+        if addresses and locality and not full_locality:
+            return False
         if (provisional and professional and full_locality and addresses
                 and source_host and (not host or source_host != host and
                     not source_host.endswith('.' + host) and not host.endswith('.' + source_host))):
             independent.append((source_host, phones, addresses, name_text(text)))
+        if not provisional:
+            cited = '\n'.join(c['quote'] for c in row['citations'] if c['document_id'] == document_id)
+            item = ({re.sub(r'\D', '', p)[-10:] for p in re.findall(
+                r'(?<!\d)(?:\+?1[ .-]?)?\(?\d{3}\)?[ .-]?\d{3}[ .-]?\d{4}(?!\d)', cited)}, addresses_in(cited))
+            text = cited
         if host and urlsplit(doc['url']).hostname.removeprefix('www.') == host:
             published = re.sub(r'\bincorporated\b', 'inc', name_text(text))
             reported_name = re.sub(r'\bincorporated\b', 'inc', reported)
@@ -237,12 +295,12 @@ def name_corroboration_supported(row, target, documents, *, provisional=False):
             if (host and not source_host.endswith('.' + host) and not host.endswith('.' + source_host)
                     and re.search(r'(?<![\w.-])(?:www\.)?' + re.escape(host) + r'(?![\w.-])', text, re.I)):
                 third.append(item)
-    if provisional and independent:
-        if (len(units) > 1 or len(set().union(*(b for _, b in observed))) != 1
+    if (len(units) > 1 or len(set().union(*(b for _, b in observed))) != 1
                 or len(set().union(*(a for a, _ in observed))) > 1
                 or any(re.search(r'\b(?:powered by|data (?:provided|supplied) by|syndicated|copied from)\b',
                                  x, re.I) for d in relevant for x in d['excerpts'])):
-            return False
+        return False
+    if provisional and independent:
         # Require independent publisher provenance and non-copied accounts. A
         # shared address without compatible names, locality and phones is unsafe.
         addresses = set().union(*(b for _, _, b, _ in independent))
@@ -260,7 +318,7 @@ def name_corroboration_supported(row, target, documents, *, provisional=False):
                     for a, b in first for c, d in third))
 
 
-def adjudicated_name(row, diagnostic, candidate, adjudication, sources, *, preparation=False, locality=None):
+def adjudicated_name(row, diagnostic, candidate, adjudication, sources, *, preparation=False, locality=None, supporting_rows=()):
     """Validate explicit human decision, immutable bindings and acquired block refs.
 
     Reject on any ambiguity. This resolves only identity_name_differs; domain,
@@ -352,9 +410,8 @@ def adjudicated_name(row, diagnostic, candidate, adjudication, sources, *, prepa
     if preparation:
         claims = dict(diagnostic['identity_claims'], **(locality or {}))
         target = name_corroboration_target(row['run_id'], candidate, claims)
-        relevant = [d for d in sources if d['url'] in target['candidate_source_urls'] or d['requested_url'] in target['candidate_source_urls']]
-        named = name_corroboration_supported(dict(status='partially_supported',
-            runtime=dict(selected_blocks=sum(len(d['excerpts']) for d in relevant))), target, sources, provisional=True)
+        named = name_corroboration_supported(dict(status='partially_supported'),
+            target, sources, provisional=True, supporting_rows=supporting_rows)
     return (named and a['disposition'] == 'approved' and a['context_confirmed'] and not a['contradictions']
             and relationship['classification'] in (('normalized_equal', 'legal_suffix_variant', 'punctuation_variant')
                                                   if preparation else ('normalized_equal', 'legal_suffix_variant')))
