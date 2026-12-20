@@ -407,3 +407,65 @@ def test_changed_source_review_stops_next_successor_dispatch(production, monkeyp
     saved = packet(path, 2)[1]
     assert saved['failure']['systemic'] and 'opportunities' not in saved['stages']
     assert backend.research.call_count == 1
+
+
+def test_unknown_opportunity_reference_preserves_inherited_identity_and_review(production, monkeypatch):
+    app, path, ids, backend, transport = confirmed_identity(production)
+    original_row, original = packet(path)
+    transport = app.config['PREPARATION_DEPENDENCIES']['completion_transport']
+    request = transport._request
+    rejected_text = []
+    def unknown_reference(*args, **kwargs):
+        body, retries = request(*args, **kwargs)
+        payload = args[-1]
+        if 'opportunities' in payload['response_format']['json_schema']['schema']['properties']:
+            answer = json.loads(body['choices'][0]['message']['content'])
+            answer['opportunities'][0]['evidence_ids'].append('run6-office_hours[1]')
+            text = json.dumps(answer)
+            rejected_text.append(text)
+            body['choices'][0]['message']['content'] = text
+            body['choices'][0]['native_finish_reason'] = 'completed'
+            body['usage']['cost'] = .00246050
+        return body, retries
+    monkeypatch.setattr(transport, '_request', unknown_reference)
+    assert reuse(app, revision=1).status_code == 303
+    row, saved = packet(path, 2)
+    assert saved['failure'] == dict(stage='opportunities', code='completion_structure_rejected', systemic=False)
+    assert set(saved['stages']) == {'research', 'verification', 'contacts'}
+    assert saved['stages']['research']['reused']
+    assert saved['stages']['contacts']['recommended_candidate_id']
+    assert saved['payload']['identity_status'] == 'confirmed'
+    assert saved['identity_decision'] == original['identity_decision']
+    assert saved['identity_inheritance']['source_review_id'] == 1
+    assert saved['revalidation']['identity_decision']['status'] == 'applied'
+    assert saved['stages']['verification']['identity_decision_applied']
+    assert saved['payload']['opportunity'] is None and saved['payload']['outreach'] is None
+    assert {s['stage'] for s in saved['payload']['incomplete_stages']} == {'opportunities', 'outreach'}
+    assert not row['draft_id'] and row['status'] == 'pending-review'
+    assert len(rejected_text) == 1
+    assert packet(path) == (original_row, original)
+    with closing(connect(path)) as db:
+        prep = db.execute('SELECT * FROM preparation_runs WHERE preparation_run_id=?', (row['preparation_run_id'],)).fetchone()
+        assert prep['status'] == 'failed'
+        directory = Path(json.loads(prep['settings_json'])['billing_directory'])
+        settlements = [p.v.load_json(f) for f in directory.glob('*-settled.json')]
+        rejected = p.v.load_json(next(directory.parent.glob('rejected-*.json')))
+        assert rejected['output_text'] == rejected_text[0]
+        assert rejected['validation_reason'] == 'unknown_opportunity_evidence_id'
+        assert len(list(directory.glob('*-reserved.json'))) == len(settlements)
+        assert all(not s['stop'] for s in settlements)
+        failed = [s for s in settlements if s['diagnostic']]
+        assert len(failed) == 1 and failed[0]['metrics']['actual_cost'] == .00246050
+        spent = p.reconcile(db)
+        assert spent > .00246050
+        assert not db.execute('SELECT 1 FROM contacts').fetchone()
+    posts = len(transport.posts)
+    page = app.test_client().get('/reviews/2')
+    assert page.status_code == 200 and b'completion_structure_rejected' in page.data
+    assert action(app, 2, 0, 'draft_approve', review_confirmed='yes').status_code == 409
+    assert app.test_client().get('/reviews/2/copy').status_code == 409
+    assert len(transport.posts) == posts and backend.research.call_count == 1
+    # An unrelated explicit start is allowed by dispatch/accounting gates.
+    monkeypatch.setattr(transport, '_request', request)
+    assert start(app, ids[1]).status_code == 303
+    assert backend.research.call_count == 2
