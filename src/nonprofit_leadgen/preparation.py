@@ -3,6 +3,7 @@ import fcntl
 import json
 import os
 import re
+import inspect
 from contextlib import closing
 from datetime import date
 from pathlib import Path
@@ -17,6 +18,42 @@ from .storage import connect, save_outreach_draft
 from .verification_openrouter import OpenRouterVerifier
 
 VERSION = 'production-preparation-1'
+# Bump the affected policy when shared orchestration changes its validation contract.
+STAGE_POLICIES = dict(verification=1, contacts=1, opportunities=1, outreach=1)
+
+
+class IdentityReconsideration(ValueError):
+    """Intact approval whose evidence no longer passes current identity policy."""
+    def __init__(self, reasons):
+        super().__init__('identity_evidence_requires_reconsideration')
+        self.reasons = reasons or ['Name relationship or human identity context no longer qualifies; review the retained identity evidence.']
+
+
+def stage_binding(stage, prior, run, documents, acquire, decision, *, retained, corroborate_name):
+    """Stage-scoped cache key; downstream changes cannot expire identity evidence."""
+    from . import (opportunity_analysis, outreach_generation, research_identity,
+                   verification_openrouter, contacts, research_reuse, research_diagnostics, research_schema)
+    modules = [v, v.checks, research_identity, verification_openrouter,
+               research_reuse, research_diagnostics, research_schema]
+    if stage == 'contacts':
+        modules += [contacts]
+    if stage == 'opportunities':
+        modules += [opportunity_analysis]
+    if stage == 'outreach':
+        modules += [outreach_generation]
+    # Shared orchestration uses an explicit stage policy; downstream modules
+    # never enter the verification key. Historical artifacts remain unchanged.
+    return digest(dict(stage=stage, run=dict(run), as_of=date.today().isoformat(),
+        documents=documents, acquire=acquire, decision=decision,
+        retained=retained, corroborate_name=corroborate_name,
+        previous={k: ({field: value for field, value in val.items()
+                       if field not in ('receipt_path', 'verification_id', 'identity_confirmation')}
+                      if k == 'verification' else val)
+                  for k, val in prior.items() if k != 'research'},
+        implementation={m.__name__: digest(Path(m.__file__).read_text()) for m in modules},
+        policy=STAGE_POLICIES[stage],
+        helpers=([inspect.getsource(pipeline.findings)] if stage in ('opportunities', 'outreach') else
+                 [inspect.getsource(pipeline.contacts)] if stage == 'contacts' else [])))
 
 
 def settings():
@@ -84,7 +121,7 @@ def inherited_identity(db, row, packet, seen=(), active_preparation=None):
             or digest(original) != binding['source_packet_sha256']
             or original.get('identity_decision') != packet.get('identity_decision')):
         raise ValueError('identity_source_changed')
-    if not guard(db, source, original, require_identity=False,
+    if not guard(db, source, original, require_identity=False, identity_only=True,
                  _seen=(*seen, source['prospect_review_id']), _active_preparation=active_preparation):
         raise ValueError('organization_identity_requires_confirmation')
     return original['stages']['verification']
@@ -187,7 +224,9 @@ def execute(database, oid, campaign, *, expected_attempt=0, research_settings=No
                 source_packet = object_json(source['details_json']) if source else {}
                 if (not source_prep or source_prep['campaign_id'] != campaign
                         or source_prep['status'] not in ('failed', 'completed')
-                        or source['status'] != 'pending-review'
+                        or (source['status'] != 'pending-review' and not (
+                            source['status'] in ('rejected', 'deferred')
+                            and source_packet.get('identity_decision', {}).get('adjudication', {}).get('disposition') in ('rejected', 'unresolved')))
                         or source_packet.get('revision', 0) != retained_revision
                         or synthetic_record(source_packet, object_json(source_prep['settings_json']))
                         or source['research_run_id'] is None):
@@ -196,18 +235,36 @@ def execute(database, oid, campaign, *, expected_attempt=0, research_settings=No
                 if source_packet.get('identity_decision'):
                     decision = source_packet['identity_decision']
                     try:
-                        if decision['adjudication']['disposition'] != 'approved':
+                        disposition = decision['adjudication']['disposition']
+                        decision_action = {'rejected': 'identity_reject', 'unresolved': 'identity_defer'}.get(disposition)
+                        if disposition != 'approved' and not any(
+                                e['action'] == decision_action and json.loads(e['details_json']) == decision
+                                for e in source_packet['events']):
                             raise ValueError('identity_decision_rejected')
                         if not source_packet.get('identity_inheritance') and source_packet['payload'].get('identity_status') not in ('provisional', 'held'):
                             raise ValueError('identity_decision_not_applicable')
-                        if not guard(db, source, source_packet, require_identity=False):
+                        if not guard(db, source, source_packet, require_identity=False, identity_only=True):
                             raise ValueError('organization_identity_requires_confirmation')
                     except (ValueError, TypeError, KeyError, OSError, RecursionError) as exc:
+                        reason = str(exc)
                         identity_reuse = dict(status='rejected' if str(exc) == 'identity_decision_rejected' else 'stale',
-                            diagnostic='Saved identity decision could not be validated. Review the original evidence and reconsider the identity.')
+                            reason_code=reason if isinstance(exc, ValueError) and re.fullmatch(r'[a-z][a-z0-9_]{0,100}', reason) else 'invalid_identity_artifact',
+                            diagnostic='Saved identity decision could not be validated. Inspect the reason code and original evidence; explicitly prepare retained evidence for fresh identity review.')
+                        # An ordinary evidence/policy reconsideration can obtain a
+                        # fresh review using the retained sources. Integrity failures
+                        # remain stopped, with their original predicate visible.
+                        if isinstance(exc, IdentityReconsideration):
+                            identity_reuse['status'] = 'reconsideration_required'
+                            identity_reuse['evidence_reasons'] = exc.reasons
+                            documents = v.validate_documents(source_packet['stages']['verification']['sources'])
+                            acquire = False
                     else:
-                        identity_confirmation = dict(source_review_id=retained_review_id, source_revision=retained_revision,
-                            source_packet_sha256=digest(source_packet))
+                        # Preserve the approved origin instead of adding an
+                        # inheritance layer on every development/operational run.
+                        identity_confirmation = (dict(source_packet['identity_inheritance'])
+                            if source_packet.get('identity_inheritance') else
+                            dict(source_review_id=retained_review_id, source_revision=retained_revision,
+                                 source_packet_sha256=digest(source_packet)))
                         identity_reuse = dict(status='unavailable', diagnostic='Saved decision validated; successor verification has not yet applied it.',
                             **identity_confirmation)
                         # Keep exactly the approved source snapshots. New evidence needs
@@ -224,7 +281,7 @@ def execute(database, oid, campaign, *, expected_attempt=0, research_settings=No
                 declaration = dict(generator=VERSION, settings=config.configuration(), billing_directory=str(client.directory),
                                    spent_before=before, budget=config.batch_budget, identity=research.input_fingerprint(db, oid))
                 db.execute('UPDATE preparation_runs SET settings_json=? WHERE preparation_run_id=?', (research.encoded(declaration), pid))
-                packet = dict(generator=VERSION, stages={}, stage_hashes={}, payload=None, revision=0, events=[],
+                packet = dict(generator=VERSION, stages={}, stage_hashes={}, stage_bindings={}, stage_reuse={}, payload=None, revision=0, events=[],
                               contact_status='missing', draft_status='missing', candidate_id=None, approval=None)
                 if identity_confirmation:
                     packet.update(identity_inheritance=identity_confirmation, identity_decision=source_packet['identity_decision'])
@@ -242,6 +299,11 @@ def execute(database, oid, campaign, *, expected_attempt=0, research_settings=No
                     current_run = db.execute('SELECT * FROM research_runs WHERE run_id=?', (retained_run,)).fetchone()
                     if not current_run or digest(dict(current_run)) != retained_binding:
                         raise ValueError('retained_research_changed')
+                if packet['stage_reuse']:
+                    current_source = db.execute('SELECT details_json FROM prospect_reviews WHERE prospect_review_id=?',
+                                                (retained_review_id,)).fetchone()
+                    if not current_source or digest(json.loads(current_source[0])) != digest(source_packet):
+                        raise ValueError('stage_source_changed')
                 if identity_confirmation:
                     inherited_identity(db, dict(organization_id=oid, research_run_id=retained_run), packet, active_preparation=pid)
                 spent = reconcile(db)
@@ -276,7 +338,9 @@ def execute(database, oid, campaign, *, expected_attempt=0, research_settings=No
                         if identity_reuse['status'] in ('stale', 'rejected'):
                             packet['revalidation'].update(outcome='failed', errors=[
                                 issue('adjudication', 'saved_identity_decision_requires_reconsideration', '$', identity_reuse['diagnostic'])])
-                            raise v.SemanticFailure('saved_identity_decision_requires_reconsideration')
+                            raise v.SemanticFailure('saved_identity_decision_requires_reconsideration',
+                                systemic=identity_reuse['status'] != 'rejected' and identity_reuse.get('reason_code') not in (
+                                    'stale_retained_research', 'retained_identity_changed', 'restricted_retained_source'))
                         try:
                             dossier, _, _, replay = candidate(db, run, oid, campaign)
                         except (ValueError, TypeError, KeyError, RecursionError) as exc:
@@ -330,11 +394,40 @@ def execute(database, oid, campaign, *, expected_attempt=0, research_settings=No
                         with db:
                             db.execute('UPDATE prospect_reviews SET research_run_id=? WHERE prospect_review_id=?', (run, rid))
                     else:
-                        value = pipeline.stage_result(db, stage, prior, run, oid, name, root / 'verification',
-                            documents, acquire, *clients, .25, corroborate_name=corroborate_name,
-                            retained_revalidation=retained_run is not None, qualified_preparation=True,
-                            identity_confirmation=(dict(provenance=identity_confirmation,
-                                decision=packet['identity_decision'], sources=documents) if identity_confirmation else None))
+                        binding = stage_binding(stage, prior,
+                            db.execute('SELECT * FROM research_runs WHERE run_id=?', (run,)).fetchone(),
+                            documents, acquire, packet.get('identity_decision'),
+                            retained=retained_run is not None, corroborate_name=corroborate_name)
+                        cached = None
+                        if (retained_run is not None and identity_reuse['status'] != 'reconsideration_required'
+                                and source_packet.get('stage_bindings', {}).get(stage) == binding):
+                            cached = source_packet['stages'].get(stage)
+                            if stage == 'verification' and cached is not None and (
+                                    cached['status'] not in ('completed', 'completed_with_gaps', 'identity_provisional')
+                                    or cached.get('semantic_stop') or cached['metrics'].get('remote_failures')
+                                    or cached['metrics'].get('local_failures')):
+                                cached = None
+                            if cached is not None:
+                                guard(db, source, source_packet, require_identity=False, identity_only=True,
+                                      _active_preparation=pid)
+                                if digest(cached) != source_packet['stage_hashes'][stage]:
+                                    raise ValueError('stage_evidence_changed')
+                        if cached is not None:
+                            value = json.loads(research.encoded(cached))
+                            if stage == 'verification' and identity_confirmation:
+                                value['identity_confirmation'] = identity_confirmation
+                                (root / 'verification').mkdir(mode=0o700, exist_ok=True)
+                                value['receipt_path'] = str(root / 'verification' / 'reused.json')
+                                v.write_json(value['receipt_path'], value)
+                            packet['stage_reuse'][stage] = dict(source_review_id=retained_review_id,
+                                source_sha256=digest(cached), input_sha256=binding)
+                        else:
+                            value = pipeline.stage_result(db, stage, prior, run, oid, name, root / 'verification',
+                                documents, acquire, *clients, .25, corroborate_name=corroborate_name,
+                                retained_revalidation=retained_run is not None, qualified_preparation=True,
+                                identity_confirmation=(dict(provenance=identity_confirmation,
+                                    decision=packet['identity_decision'], sources=documents) if identity_confirmation else None))
+                        packet['stage_bindings'][stage] = binding
                         if stage == 'verification' and identity_confirmation:
                             applied = value.get('identity_decision_applied') is True
                             packet['revalidation'].update(adjudication_applied=applied,
@@ -408,7 +501,7 @@ def execute(database, oid, campaign, *, expected_attempt=0, research_settings=No
             return rid
 
 
-def guard(db, row, packet, *, require_identity=True, _seen=(), _active_preparation=None):
+def guard(db, row, packet, *, require_identity=True, identity_only=False, _seen=(), _active_preparation=None):
     """Approval/copy binding: canonical identities, unchanged evidence and accounting."""
     prep = db.execute('SELECT * FROM preparation_runs WHERE preparation_run_id=?', (row['preparation_run_id'],)).fetchone()
     declaration = json.loads(prep['settings_json'])
@@ -420,23 +513,42 @@ def guard(db, row, packet, *, require_identity=True, _seen=(), _active_preparati
     for stage, value in packet['stages'].items():
         if digest(value) != packet['stage_hashes'][stage]:
             raise ValueError('stage_evidence_changed')
-    for key, stage in [('contacts', 'contacts'), ('opportunity', 'opportunities'), ('outreach', 'outreach')]:
+    for stage, provenance in packet.get('stage_reuse', {}).items():
+        source = db.execute('SELECT * FROM prospect_reviews WHERE prospect_review_id=?',
+                            (provenance['source_review_id'],)).fetchone()
+        if (not source or source['organization_id'] != row['organization_id']
+                or source['research_run_id'] != row['research_run_id']):
+            raise ValueError('stage_source_changed')
+        original = json.loads(source['details_json'])
+        if (digest(original['stages'][stage]) != provenance['source_sha256']
+                or original['stage_hashes'][stage] != provenance['source_sha256']
+                or original['stage_bindings'][stage] != provenance['input_sha256']
+                or packet['stage_bindings'][stage] != provenance['input_sha256']):
+            raise ValueError('stage_source_changed')
+    for key, stage in ([] if identity_only else [('contacts', 'contacts'), ('opportunity', 'opportunities'), ('outreach', 'outreach')]):
         if payload[key] != packet['stages'].get(stage):
             raise ValueError('review_stage_association_changed')
-    if row['draft_id'] is not None:
+    if not identity_only and row['draft_id'] is not None:
         draft = db.execute('SELECT * FROM outreach_drafts WHERE draft_id=? AND organization_id=?',
                            (row['draft_id'], row['organization_id'])).fetchone()
         original = payload['outreach'].get('answer', {})
         if not draft or draft['generated_subject'] != original.get('subject') or draft['generated_body'] != original.get('body'):
             raise ValueError('original_draft_association_changed')
-    if packet['contact_status'] == 'approved':
+    if not identity_only and packet['contact_status'] == 'approved':
         candidate = next((c for c in review.approvable_contacts(payload) if c['candidate_id'] == packet['candidate_id']), None)
         if not candidate or not db.execute('''SELECT 1 FROM contacts c JOIN contact_observations o USING(contact_id)
             WHERE c.contact_id=? AND c.email=? AND o.organization_id=?''',
             (row['contact_id'], candidate['channel']['value'], row['organization_id'])).fetchone():
             raise ValueError('accepted_recipient_association_changed')
     receipt = packet['stages']['verification']
-    if review_payload(row['organization_id'], payload['name'], row['research_run_id'], declaration['identity'], packet['stages'])['identity_status'] != payload.get('identity_status'):
+    status = receipt['status']
+    identity = {'identity_provisional': 'provisional', 'identity_held': 'held',
+                'identity_conflicting': 'conflicting'}.get(status, 'confirmed' if status in (
+                    'completed', 'completed_with_gaps') else 'unverified')
+    if not identity_only:
+        identity = review_payload(row['organization_id'], payload['name'], row['research_run_id'],
+                                  declaration['identity'], packet['stages'])['identity_status']
+    if identity != payload.get('identity_status'):
         raise ValueError('identity_status_association_changed')
     run = dict(db.execute('SELECT * FROM research_runs WHERE run_id=? AND organization_id=?',
                          (row['research_run_id'], row['organization_id'])).fetchone())
@@ -448,7 +560,8 @@ def guard(db, row, packet, *, require_identity=True, _seen=(), _active_preparati
     if packet.get('revalidation'):
         from .research_reuse import candidate
         dossier, _, _, replay = candidate(db, row['research_run_id'], row['organization_id'], prep['campaign_id'])
-        if (dossier is None or replay != receipt['input_binding']['revalidation']
+        if (dossier is None or (not identity_only and replay != receipt['input_binding']['revalidation'])
+                or replay['original_run_sha256'] != receipt['input_binding']['revalidation']['original_run_sha256']
                 or replay['original_run_sha256'] != packet['revalidation']['original_run_sha256']):
             raise ValueError('retained_revalidation_changed')
     if any(r['status'] in ('running', 'interrupted') and r['preparation_run_id'] != _active_preparation for r in records(db)):
@@ -467,13 +580,26 @@ def guard(db, row, packet, *, require_identity=True, _seen=(), _active_preparati
         diagnostic = json.loads(run['diagnostics_json'])
         candidate, _, _ = validate_dossier(parse_original(diagnostic['output_text']), diagnostic['citations'])
         decision = packet.get('identity_decision')
+        if decision and not packet.get('identity_inheritance'):
+            if (decision.get('receipt_sha256') != digest(receipt)
+                    or decision.get('payload_sha256') != packet['payload_sha256']):
+                raise ValueError('identity_decision_binding_changed')
+        failures = []
         confirmed = bool(payload.get('identity_status') in ('provisional', 'held') and decision and decision.get('receipt_sha256') == digest(receipt)
             and decision.get('payload_sha256') == packet['payload_sha256']
-            and decision['adjudication']['disposition'] == 'approved'
             and adjudicated_name(run, diagnostic, candidate, decision['adjudication'], receipt['sources'], preparation=True, supporting_rows=receipt['receipts'],
+                failure_reasons=failures,
                 locality={k: val for k, val in research.prepare_input(db, row['organization_id']).items() if k in ('city', 'state', 'zip_code')}))
+        if decision and not packet.get('identity_inheritance'):
+            decision_action = {'approved': 'identity_confirm', 'rejected': 'identity_reject',
+                               'unresolved': 'identity_defer'}.get(decision['adjudication']['disposition'])
+            if not any(e['action'] == decision_action and json.loads(e['details_json']) == decision
+                       for e in packet['events']):
+                raise ValueError('identity_decision_event_changed')
         confirmed = confirmed and any(e['action'] == 'identity_confirm' and json.loads(e['details_json']) == decision
                                       for e in packet['events'])
+        if identity_only and decision and not confirmed:
+            raise IdentityReconsideration(failures)
         if require_identity and not confirmed:
             raise ValueError('organization_identity_requires_confirmation')
         return confirmed

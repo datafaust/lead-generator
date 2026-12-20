@@ -1,3 +1,21 @@
+## Repeatable retained preparation — issue #56 (2026-12-20)
+
+Explicit preparation now accepts completed and eligible incomplete retained
+research, validates human identity decisions against their original evidence and
+current identity policy, and records precise rejection/reconsideration reasons.
+Successors preserve the approved origin without growing an inheritance chain.
+Valid stages reuse scoped input/implementation/policy bindings within the same
+UTC day; legacy packets recompute once without rewriting history. Ordinary
+reconsideration and downstream content rejection leave unrelated prospects usable;
+integrity, security and unresolved accounting retain their holds. No migration,
+provider change, automatic retry, contact acceptance or message sending is added.
+Validation: full offline suite 1,584 passed, 18 private-artifact skips; an additional
+expired-evidence regression passed. Lock, dependency and whitespace checks passed.
+Docker validation requires the unavailable daemon socket. No paid calls or
+production changes. The exact historical production rejection needs its retained
+packet; the previous catch discarded that predicate.
+See [repeat preparation and recovery](docs/PERSISTENT_REVIEWS.md#repeat-preparation-and-identity-recovery-issue-56).
+
 ## Opportunity evidence rejection — issue #54 (2026-12-20)
 
 Production preparation treats an unknown model-generated opportunity evidence ID

@@ -20,12 +20,13 @@ def candidate(db, run_id, organization_id, campaign):
     """
     row = db.execute('SELECT * FROM research_runs WHERE run_id=? AND organization_id=? AND campaign_id=?',
                      (run_id, organization_id, campaign)).fetchone()
-    if row is None or row['status'] != 'incomplete' or row['error_code'] not in (None, 'dossier_validation_failed'):
+    if row is None or row['status'] not in ('completed', 'incomplete') or row['error_code'] not in (None, 'dossier_validation_failed'):
         raise ValueError('retained_validation_failure_required')
     diagnostic = json.loads(row['diagnostics_json'])
     validate_retention(diagnostic)
     errors = diagnostic['errors']
-    if not errors or any(e['code'] not in DOSSIER_CONTENT_ERRORS | {'identity_name_differs'} for e in errors):
+    if (bool(errors) != (row['status'] == 'incomplete')
+            or any(e['code'] not in DOSSIER_CONTENT_ERRORS | {'identity_name_differs'} for e in errors)):
         raise ValueError('retained_validation_failure_required')
     config = json.loads(row['configuration_json'])
     original = ResearchSettings(**{k: v for k, v in config.items() if k in ResearchSettings.__dataclass_fields__}).validate()

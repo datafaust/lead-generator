@@ -21,7 +21,7 @@ START_FAILURES = {
     'preparation_busy': 'Another preparation or recovery holds the lock. Wait, then reload /reviews to inspect progress before starting again.',
     'preparation_storage_unavailable': 'Ask the operator to check application access to the database and preparation directory, including permissions and available disk space.',
     'invalid_preparation_request': 'Reload /reviews and use its current preparation form.',
-    'invalid_retained_revalidation_request': 'Reload the latest pending review. Only a settled, nonsynthetic retained failure in the same campaign can be submitted.',
+    'invalid_retained_revalidation_request': 'Reload the latest review. Submit settled, nonsynthetic retained research in the same campaign from a pending review or an explicit identity rejection/defer.',
     'preparation_start_failed': 'The start could not be validated. Reload /reviews to check for a saved attempt; share this code and the deployed revision with the operator for diagnosis.',
 }
 
@@ -44,6 +44,9 @@ REVIEW_FAILURES = {
     'identity_source_changed': 'The source identity review changed. Inspect its latest decision and explicitly revalidate from the applicable approved review.',
     'inherited_identity_evidence_changed': 'Inherited identity confirmation no longer matches the retained evidence. Inspect the source review and reconsider the identity before revalidation.',
     'invalid_identity_source_reference': 'The acquired source binding or fingerprint is invalid. Reload and inspect the retained verification evidence before revalidation.',
+    'identity_decision_binding_changed': 'The saved decision no longer matches its original receipt or payload. Inspect the original review and retained artifacts before recovery.',
+    'identity_decision_event_changed': 'The saved decision does not match its recorded human review event. Inspect the review history before recovery.',
+    'stage_source_changed': 'A reused stage no longer matches its source artifact or input binding. Inspect the retained source review before preparing again.',
     'missing_identity_evidence': 'Acquired organization name, address and contact corroboration is missing. Inspect the identity eligibility reasons and retained sources.',
     'material_identity_contradiction': 'Published identity details conflict. Inspect the identity evidence; reject or defer until the conflict is resolved.',
     'current_review_hold': 'Current evidence, eligibility or accounting prevents this operation. Reload and inspect current holds and settled accounting before continuing.',
@@ -182,9 +185,10 @@ def register(app):
             latest = db.execute('SELECT max(prospect_review_id) FROM prospect_reviews WHERE organization_id=?',
                                 (row['organization_id'],)).fetchone()[0]
             row['revalidation_expected_attempt'] = latest
-            row['can_revalidate'] = bool(not row['synthetic'] and row['status'] == 'pending-review'
+            row['can_revalidate'] = bool(not row['synthetic'] and (row['status'] == 'pending-review'
+                or row['status'] in ('rejected', 'deferred') and row['details'].get('identity_decision', {}).get('adjudication', {}).get('disposition') in ('rejected', 'unresolved'))
                 and row['preparation_status'] in ('failed', 'completed')
-                and row['research'] and row['research']['status'] == 'incomplete'
+                and row['research'] and row['research']['status'] in ('incomplete', 'completed')
                 and row['research']['error_code'] in (None, 'dossier_validation_failed'))
             active = actionable(db, row)
         if active is not None:

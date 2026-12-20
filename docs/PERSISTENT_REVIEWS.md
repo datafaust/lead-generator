@@ -54,13 +54,14 @@ of records or automatic release of reservations.
 
 ## Revalidate retained research
 
-On a nonsynthetic pending prospect review linked to a retained validation failure,
+On a nonsynthetic pending prospect review linked to completed or eligible incomplete research,
 use **Revalidate retained output and prepare**, with its authorization checkbox.
 This is separate from starting new research: it never calls the research backend
 or falls back to a new research request. Reopen the relevant historical review to
 select its original run; the form binds the current latest attempt and review
-revision to prevent duplicate submissions. Deferred/rejected reviews must first be
-explicitly resumed. Browsing and startup never reprocess history.
+revision to prevent duplicate submissions. An explicit identity reject/defer can
+also be submitted for fresh adjudication; other deferred/rejected reviews must
+first be explicitly resumed. Browsing and startup never reprocess history.
 
 The action appends a preparation/review attempt containing the revalidation result,
 current validator version, original run hash, original diagnostic, and source review
@@ -153,6 +154,45 @@ rejected or conflicting, with guidance for reconsideration. Approval and copying
 recheck the source review; changed evidence, revisions or revoked decisions block
 inherited confirmation. Contact suitability, contact acceptance, opportunity quality
 and message approval remain independent requirements.
+
+### Repeat preparation and identity recovery (issue #56)
+
+Identity inheritance validates the original decision, event, receipt, organization,
+research run and acquired evidence under the current identity corroboration policy.
+It does not rerun downstream findings projection or depend on the original draft
+remaining approvable. No whole-application revision invalidates an identity decision.
+The precise rejection predicate was previously discarded by the catch in
+`preparation.execute`; the production #6/#21 packet is not distributed, so its
+exact predicate cannot be established from the repository alone. New attempts
+retain `identity_decision.reason_code` and evidence-specific reconsideration reasons.
+
+An intact decision that no longer meets identity policy, or an explicitly recorded
+identity rejection/defer, produces fresh verification and a new human review using
+the retained eligible evidence. It never copies the old approval. Confirm the new
+association only after reviewing its evidence; conflicts remain non-overridable.
+These ordinary reconsiderations do not create a global preparation hold. Changed
+decision bindings, missing decision events, invalid source references, altered
+receipts and unresolved accounting remain integrity/systemic holds. Inspect the
+reason code and original artifacts; use the existing reconciliation/close workflow
+only after resolving the underlying hold, without modifying original records.
+
+New attempts record stage input bindings and `stage_reuse` provenance. An explicitly
+authorized successor reuses completed stages only with matching original research,
+source snapshots, identity decision, upstream inputs, applicable implementation and
+stage policy. Cache validity is conservatively limited to the same UTC day. Failed
+verification is not cached. Opportunity/outreach implementation or prompt changes
+invalidate their affected stages without expiring identity adjudication or valid
+verification. Shared orchestration policy changes must bump the affected
+`STAGE_POLICIES` version. Older packets without bindings are validated normally
+and recomputed once; their artifacts are never rewritten. Reuse creates no provider
+request or settlement; accounting continues to reconcile the original journals.
+Every successor requires separate contact acceptance and message approval.
+Successors retain the approved identity origin rather than growing a recursive
+approval chain on every preparation; the selected source attempt remains recorded
+separately. Ordinary generated rank, organization and draft-reference errors retain
+their rejected output and settled costs without holding unrelated prospects.
+Unsafe draft instructions/content, input-integrity failures and unknown charges
+continue to stop execution.
 
 ## Persistence and review
 
