@@ -1,6 +1,7 @@
 """Canonical preparation inspection and human review, with synthetic safeguards."""
 import json
 from contextlib import closing
+from itertools import islice
 
 from .migrations import read_only
 from .storage import connect
@@ -36,6 +37,45 @@ def start_failure(exc):
         if code not in START_FAILURES:
             code = 'preparation_start_failed'
     return code, START_FAILURES[code]
+
+
+REVIEW_FAILURES = {
+    'stale_review_revision': 'Reload this review and submit again using its saved revision.',
+    'invalid_identity_source_reference': 'The acquired source binding or fingerprint is invalid. Reload and inspect the retained verification evidence before revalidation.',
+    'missing_identity_evidence': 'Acquired organization name, address and contact corroboration is missing. Inspect the identity eligibility reasons and retained sources.',
+    'material_identity_contradiction': 'Published identity details conflict. Inspect the identity evidence; reject or defer until the conflict is resolved.',
+    'current_review_hold': 'Current evidence, eligibility or accounting prevents this operation. Reload and inspect current holds and settled accounting before continuing.',
+    'identity_confirmation_required': 'Enter a reviewer and rationale, and explicitly confirm the identity context before confirming the match.',
+    'review_storage_unavailable': 'Ask the operator to check access to the database and retained preparation files.',
+    'invalid_review_request': 'Reload and use the current review controls; check the selected contact and required confirmations.',
+}
+
+
+def review_failure(exc):
+    """Bounded diagnostics only: never expose exception payloads or raw evidence."""
+    code = str(exc)
+    if code in REVIEW_FAILURES:
+        pass
+    elif code in ('stale_review_reload_before_editing',):
+        code = 'stale_review_revision'
+    elif code in ('identity_reviewer_and_rationale_required', 'identity_confirmation_requires_acquired_name_and_context'):
+        code = 'identity_confirmation_required'
+    elif code in ('invalid, stale or unsupported identity adjudication', 'invalid source inventory',
+                  'invalid source provenance', 'invalid source URL', 'invalid retained request URL'):
+        code = 'invalid_identity_source_reference'
+    elif code in ('current_evidence_or_eligibility_hold', 'current_eligibility_hold',
+                  'financial_state_changed', 'accounting_history_changed', 'unresolved_preparation',
+                  'bound_experiment_requires_existing_recovery', 'unsettled_or_inconsistent_research_journal',
+                  'prior_systemic_or_unknown_failure', 'invalid_cumulative_spend',
+                  'unsettled_or_unmatched_semantic_journal',
+                  'accounting_scope_or_history_changed', 'organization_identity_requires_confirmation',
+                  'preparation_evidence_changed', 'stage_evidence_changed', 'retained_revalidation_changed'):
+        code = 'current_review_hold'
+    elif isinstance(exc, OSError):
+        code = 'review_storage_unavailable'
+    else:
+        code = 'invalid_review_request'
+    return code, REVIEW_FAILURES[code]
 
 
 def object_json(value):
@@ -194,10 +234,12 @@ def register(app):
         try:
             with closing(connect(app.config['LEAD_DB_PATH'])) as db:
                 apply(db, review_id, request.form)
+        except (ValueError, OSError, KeyError, TypeError) as exc:
+            code, message = review_failure(exc)
+            app.logger.warning('Review operation refused: %s', code)
+            return f'Review not saved [{code}]. {message}', 409
         except LookupError:
             abort(404)
-        except (ValueError, OSError, KeyError, TypeError):
-            return 'Review not saved. Reload and check the saved revision, evidence, contact and current holds.', 409
         return redirect(url_for('persistent_prospect_review', review_id=review_id), code=303)
 
     @app.post('/reviews/<int:review_id>/reconcile')
@@ -277,6 +319,12 @@ def apply(db, review_id, form):
         if row['draft'] and synthetic_draft(db, row['draft']):
             row['synthetic'] = True
         packet = row['details']
+        try:
+            revision = int(form.get('revision', '-1'))
+        except (ValueError, TypeError):
+            raise ValueError('invalid_review_request') from None
+        if revision != packet['revision']:
+            raise ValueError('stale_review_revision')
         adapted = actionable(db, row)
         if adapted is None:
             if (row['synthetic'] or packet.get('generator') != preparation.VERSION or packet.get('payload')
@@ -335,13 +383,12 @@ def apply(db, review_id, form):
 def decide_identity(db, row, packet, form):
     """Local evidence-bound human adjudication; no research or verification dispatch."""
     from . import preparation
-    from .research_identity import digest, sha256, adjudicated_name
+    from .research_identity import digest, sha256, adjudicated_name, prospect_identity_indices, SPACE
     from .research_diagnostics import parse_original
     from .research_schema import validate_dossier
     from .research import encoded
-    from .verification import now
-    if (int(form.get('revision', '-1')) != packet['revision']
-            or packet['payload'].get('identity_status') not in ('provisional', 'held', 'conflicting')):
+    from .verification import now, validate_documents
+    if packet['payload'].get('identity_status') not in ('provisional', 'held', 'conflicting'):
         raise ValueError('identity_decision_not_applicable')
     preparation.guard(db, row, packet, require_identity=False)
     rationale, reviewer = form.get('note', '').strip(), form.get('reviewer', '').strip()
@@ -352,19 +399,37 @@ def decide_identity(db, row, packet, form):
     candidate, _, _ = validate_dossier(parse_original(diagnostic['output_text']), diagnostic['citations'])
     receipt = packet['stages']['verification']
     urls = {e['url'] for e in candidate['evidence']}
-    refs = [dict(document_id=d['document_id'], document_sha256=digest(d), excerpt_index=i,
-                 excerpt_sha256=sha256(text)) for d in receipt['sources'] if d['url'] in urls or d['requested_url'] in urls
-            for i, text in enumerate(d['excerpts'])][:20]
+    # Acquisition metadata (artifact/selection) is retained in the receipt, but
+    # adjudication binds the same allowlisted representation as its validator.
+    documents = validate_documents(receipt['sources'])
+    claims = diagnostic['identity_claims']
+    names = [SPACE.sub(' ', n.translate(str.maketrans('', '', ".,'")).casefold()).strip()
+             for n in (claims['name'], candidate['organization_identity']['name'])]
+    selected = [(d, prospect_identity_indices(d, names, claims.get('website', '')))
+                for d in documents if d['url'] in urls or d['requested_url'] in urls]
+    # Round-robin retains meaningful evidence from each source within the bound.
+    refs = list(islice((dict(document_id=d['document_id'], document_sha256=digest(d), excerpt_index=indices[i],
+                 excerpt_sha256=sha256(d['excerpts'][indices[i]]))
+            for i in range(max((len(indices) for _, indices in selected), default=0))
+            for d, indices in selected if i < len(indices)), 20))
     disposition = {'identity_confirm': 'approved', 'identity_reject': 'rejected', 'identity_defer': 'unresolved'}[form['action']]
     adjudication = dict(version=1, scope='identity_name_only', organization_id=row['organization_id'],
         run_id=run['run_id'], input_sha256=run['input_fingerprint'], output_sha256=sha256(diagnostic['output_text']),
         diagnostic_sha256=digest(diagnostic), reviewer=reviewer, reviewed_at=now(), rationale=rationale,
         disposition=disposition, context_confirmed=form.get('identity_context_confirmed') == 'yes',
         contradictions=[], source_refs=refs)
-    confirmed = disposition == 'approved' and packet['payload']['identity_status'] != 'conflicting' and adjudicated_name(run, diagnostic, candidate, adjudication, receipt['sources'], preparation=True, supporting_rows=receipt['receipts'],
+    if disposition == 'approved' and not adjudication['context_confirmed']:
+        raise ValueError('identity_confirmation_required')
+    if disposition == 'approved' and packet['payload']['identity_status'] == 'conflicting':
+        raise ValueError('material_identity_contradiction')
+    failures = []
+    confirmed = disposition == 'approved' and adjudicated_name(run, diagnostic, candidate, adjudication, receipt['sources'], preparation=True, supporting_rows=receipt['receipts'], failure_reasons=failures,
         locality={k: val for k, val in preparation.research.prepare_input(db, row['organization_id']).items() if k in ('city', 'state', 'zip_code')})
     if disposition == 'approved' and not confirmed:
-        raise ValueError('identity_confirmation_requires_acquired_name_and_context')
+        code = ('material_identity_contradiction' if any(
+            any(word in reason.casefold() for word in ('conflict', 'ambiguous', 'branch or parent'))
+            for reason in failures) else 'missing_identity_evidence')
+        raise ValueError(code)
     decision = dict(adjudication=adjudication, receipt_sha256=digest(receipt), payload_sha256=packet['payload_sha256'])
     packet.update(identity_decision=decision, revision=packet['revision']+1, approval=None, candidate_id=None,
                   contact_status='pending-review' if packet['contact_status'] == 'approved' else packet['contact_status'],
