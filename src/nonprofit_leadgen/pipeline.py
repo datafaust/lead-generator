@@ -411,13 +411,14 @@ def guard(manifest, row):
 
 
 def stage_result(db, stage, prior, run, oid, name, verification_directory, documents, acquire,
-                 semantic_client, opportunity_client, outreach_client, completion_budget, *, corroborate_name=False, retained_revalidation=False, qualified_preparation=False):
+                 semantic_client, opportunity_client, outreach_client, completion_budget, *, corroborate_name=False, retained_revalidation=False, qualified_preparation=False, identity_confirmation=None):
     """Shared M8 stages for isolated evaluation and canonical preparation."""
     if stage == 'verification':
         value = v.verify_research_run(db, run, directory=verification_directory,
             documents=documents, approved_urls=None if acquire else [], semantic=True,
             semantic_client=semantic_client, semantic_budget=completion_budget, corroborate_name=corroborate_name,
-            retained_revalidation=retained_revalidation, qualified_preparation=qualified_preparation)
+            retained_revalidation=retained_revalidation, qualified_preparation=qualified_preparation,
+            identity_confirmation=identity_confirmation)
         if value.get('semantic_stop'):
             stop = value['semantic_stop']
             raise v.SemanticFailure(stop['code'], systemic=stop['systemic'], receipt_path=value['receipt_path'],
