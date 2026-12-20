@@ -810,17 +810,28 @@ def verify_research_run(db, run_id, *, directory='data/verification', documents=
         if corroborate_name:
             from .research_identity import name_corroboration_supported
             row = next(r for r in report['receipts'] if r['target']['category'] == 'name_corroboration')
-            accepted = (name_corroboration_supported(row, row['target'], documents, supporting_rows=report['receipts'])
+            eligibility_failures = []
+            accepted = (name_corroboration_supported(row, row['target'], documents, supporting_rows=report['receipts'],
+                                                       failure_reasons=eligibility_failures)
                         and not any(r['target']['category'] == 'identity' and
                                     r['status'] in ('contradicted', 'source_mismatch') for r in report['receipts']))
+            if qualified_preparation and not accepted:
+                eligibility_failures.clear()
             plausible = (qualified_preparation and not accepted
                 and not any(r['target']['category'] in ('identity', 'name_corroboration')
                             and r['status'] in ('contradicted', 'source_mismatch', 'invalid_verification_output')
                             for r in report['receipts'])
-                and name_corroboration_supported(row, row['target'], documents, provisional=True, supporting_rows=report['receipts']))
+                and name_corroboration_supported(row, row['target'], documents, provisional=True,
+                    supporting_rows=report['receipts'], failure_reasons=eligibility_failures))
             report['name_corroboration'] = dict(accepted=accepted, human_review_status='pending')
             if plausible:
                 report['name_corroboration']['provisional'] = True
+            if not accepted and not plausible:
+                conflicts = [r for r in report['receipts']
+                    if r['target']['category'] in ('identity', 'name_corroboration')
+                    and r['status'] in ('contradicted', 'source_mismatch', 'invalid_verification_output')]
+                eligibility_failures.extend(f"{r['claim_id']}: {r['status']}: {r['explanation']}" for r in conflicts)
+                row['eligibility_failure_reasons'] = eligibility_failures
             if not accepted:
                 report['status'] = 'identity_provisional' if plausible else 'identity_held'
                 # Retain the supported subset for review; downstream association

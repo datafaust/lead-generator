@@ -522,3 +522,55 @@ def test_cross_claim_support_requires_original_location_source_bindings(producti
             for c in row['citations']: c['quote'] = 'Invented publication.'
         assert not supported([row]), problem
     assert location['status'] == 'supported' and name['status'] == 'partially_supported'
+
+
+@pytest.mark.parametrize('locality', [dict(city='Queens', state='', zip_code='11379'),
+                                      dict(city='Middle Village', state='', zip_code='11379')])
+def test_realistic_aries_publisher_content_prepares_provisionally(production, locality):
+    app, path, ids, _, _ = production
+    deps, _ = split_carriers(production)
+    with closing(connect(path)) as db, db:
+        db.execute('UPDATE organizations SET city=?,state=?,zip_code=? WHERE organization_id=?',
+                   (*locality.values(), ids[0]))
+    deps['documents'][1]['excerpts'][19:19] = [
+        'Progressive customer service: 855-347-3939.',
+        'Progressive corporate office: 6300 Wilson Mills Road, Mayfield Village, OH 44143.',
+        'Our parent company provides insurance through subsidiaries. Website: https://progressive.example']
+    deps['documents'][2]['excerpts'][26:26] = [
+        'Hagerty customer service: 888-310-8020.',
+        'Hagerty headquarters: 121 Drivers Edge, Traverse City, MI 49684.']
+    assert start(app, ids[0]).status_code == 303
+    row, saved = packet(path)
+    assert saved['stages']['verification']['status'] == 'identity_provisional'
+    assert saved['payload']['opportunity']['answer']['opportunities']
+    assert saved['payload']['confidence']['website_ownership'] == 'unverified'
+    assert decide(app, 0, identity_context_confirmed='yes').status_code == 303
+
+
+@pytest.mark.parametrize('problem,reason', [
+    ('phone', 'telephone'), ('address', 'locality'), ('city', 'locality'),
+    ('state', 'locality'), ('zip', 'ZIP'), ('legal_form', 'legal forms'),
+    ('late_phone', 'telephone'), ('branch', 'branch or parent'), ('domain', 'website domains'),
+])
+def test_aries_queens_conflicts_remain_held_with_diagnostics(production, problem, reason):
+    app, path, ids, _, _ = production
+    deps, _ = split_carriers(production)
+    with closing(connect(path)) as db, db:
+        db.execute("UPDATE organizations SET city='Queens',state='',zip_code='11379' WHERE organization_id=?", (ids[0],))
+    blocks = deps['documents'][1]['excerpts']
+    if problem == 'phone': blocks[16] = '(718) 326-9999'
+    if problem == 'address': blocks[14] = blocks[14].replace('75-34', '75-35')
+    if problem == 'city': blocks[14] = blocks[14].replace('Middle Village', 'Other City')
+    if problem == 'state': blocks[14] = blocks[14].replace('NY', 'CA')
+    if problem == 'zip': blocks[14] = blocks[14].replace('11379', '99999')
+    if problem == 'legal_form': blocks[0] = blocks[0].replace('Inc.', 'LLC')
+    if problem == 'late_phone': blocks[120] = 'Aries Brokerage Services telephone: 718-326-9999.'
+    if problem == 'branch': blocks[120] = 'Aries Brokerage Services is a branch of a separate business.'
+    if problem == 'domain': blocks[18] = 'https://other.example'
+    start(app, ids[0])
+    saved = packet(path)[1]
+    assert saved['stages']['verification']['status'] == 'identity_held'
+    name = next(r for r in saved['stages']['verification']['receipts'] if r['target']['category'] == 'name_corroboration')
+    assert any(reason in message for message in name['eligibility_failure_reasons'])
+    assert saved['stages']['opportunities']['outcome'] == 'skipped'
+    assert decide(app, 0, identity_context_confirmed='yes').status_code == 409

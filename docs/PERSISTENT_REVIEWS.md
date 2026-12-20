@@ -94,7 +94,12 @@ consistent phones where available. Separate publisher domains and distinct accou
 are required; copied/syndicated listings, generic URL counts, shared addresses,
 conflicting legal forms and branch/parent ambiguity do not qualify. The bounded
 recognizer supports common US street suffixes and explicit professional relationship
-language; unfamiliar formats remain available for human review.
+language; unfamiliar formats remain available for human review. Missing imported
+locality fields are not conflicts. A Queens borough/neighborhood variation requires
+corroborated street, NY and ZIP evidence. Identity comparisons use named prospect
+passages and nearby address/contact fields, excluding publisher contact sections;
+ambiguous or conflicting prospect attributes retain their holds. Rejected eligibility
+records specific reasons in the name-corroboration verification receipt.
 
 Held or conflicting identities now reach the same consolidated review with supported
 findings preserved, while contacts, opportunities and drafting are explicitly skipped.
