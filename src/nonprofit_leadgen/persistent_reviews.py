@@ -41,6 +41,8 @@ def start_failure(exc):
 
 REVIEW_FAILURES = {
     'stale_review_revision': 'Reload this review and submit again using its saved revision.',
+    'identity_source_changed': 'The source identity review changed. Inspect its latest decision and explicitly revalidate from the applicable approved review.',
+    'inherited_identity_evidence_changed': 'Inherited identity confirmation no longer matches the retained evidence. Inspect the source review and reconsider the identity before revalidation.',
     'invalid_identity_source_reference': 'The acquired source binding or fingerprint is invalid. Reload and inspect the retained verification evidence before revalidation.',
     'missing_identity_evidence': 'Acquired organization name, address and contact corroboration is missing. Inspect the identity eligibility reasons and retained sources.',
     'material_identity_contradiction': 'Published identity details conflict. Inspect the identity evidence; reject or defer until the conflict is resolved.',

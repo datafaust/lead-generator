@@ -599,11 +599,12 @@ def validate_answer(answer_text, targets, docs, selected, metrics, finish='stop'
 
 def verify_research_run(db, run_id, *, directory='data/verification', documents=(),
                         approved_urls=None, restricted_urls=(), semantic=False, as_of=None, semantic_backend='openrouter',
-                        semantic_budget=None, semantic_client=None, adjudication=None, corroborate_name=False, retained_revalidation=False, qualified_preparation=False):
+                        semantic_budget=None, semantic_client=None, adjudication=None, corroborate_name=False, retained_revalidation=False, qualified_preparation=False, identity_confirmation=None):
     """Append independent receipt; no DB writes, inference retries or backend fallback."""
     if (type(run_id) is not int or run_id < 1 or type(semantic) is not bool or
             type(qualified_preparation) is not bool or type(corroborate_name) is not bool or type(retained_revalidation) is not bool or
             (corroborate_name or retained_revalidation) and adjudication is not None or
+            identity_confirmation is not None and (not qualified_preparation or not retained_revalidation or adjudication is not None) or
             (approved_urls is not None and (not isinstance(approved_urls,(list,tuple)) or len(approved_urls)>25 or
             any(not isinstance(u,str) or len(u)>2048 for u in approved_urls))) or
             not isinstance(restricted_urls,(list,tuple)) or len(restricted_urls)>100 or
@@ -843,6 +844,20 @@ def verify_research_run(db, run_id, *, directory='data/verification', documents=
         if qualified_preparation and any(r['target']['category'] in ('identity', 'name_corroboration')
                 and r['status'] in ('contradicted', 'source_mismatch') for r in report['receipts']):
             report['status'] = 'identity_conflicting'
+        if identity_confirmation is not None:
+            from . import research
+            from .research_identity import adjudicated_name
+            diagnostic = json.loads(run['diagnostics_json'])
+            confirmed = (report['status'] != 'identity_conflicting'
+                and validate_documents(report['sources']) == validate_documents(identity_confirmation['sources'])
+                and adjudicated_name(dict(run), diagnostic, dossier, identity_confirmation['decision']['adjudication'],
+                    report['sources'], preparation=True, supporting_rows=report['receipts'],
+                    locality={k: val for k, val in research.prepare_input(db, run['organization_id']).items()
+                              if k in ('city', 'state', 'zip_code')}))
+            report['identity_confirmation'] = identity_confirmation['provenance']
+            report['identity_decision_applied'] = bool(confirmed)
+            if confirmed:
+                report['status'] = 'completed_with_gaps' if report['supported_factual_subset']['information_gaps'] else 'completed'
     except (ValueError, KeyError, TypeError, RecursionError):
         report.update(status='failed', error='Invalid input or research run; no factual subset produced.')
         report['supported_factual_subset']['facts'] = []

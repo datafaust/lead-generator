@@ -275,3 +275,135 @@ def test_changed_original_during_downstream_work_stops_next_dispatch(production,
     assert saved['failure']['systemic'] and 'opportunities' not in saved['stages']
     assert backend.research.call_count == 1
     assert not any('opportunities' in q['response_format']['json_schema']['schema']['properties'] for q in transport.posts)
+
+
+def confirmed_identity(production):
+    from test_organization_name_variations import configure
+    app, path, ids, _, _ = production
+    configure(production, status='partially_supported')
+    assert start(app, ids[0]).status_code == 303
+    assert packet(path)[1]['payload']['identity_status'] == 'provisional'
+    assert action(app, 1, 0, 'identity_confirm', reviewer='Synthetic operator',
+                  note='Reviewed acquired identity evidence.', identity_context_confirmed='yes').status_code == 303
+    return production
+
+
+def test_approved_identity_propagates_through_successors_without_research(production):
+    app, path, _, backend, _ = confirmed_identity(production)
+    original_row, original = packet(path)
+    with closing(connect(path)) as db:
+        original_run = dict(db.execute('SELECT * FROM research_runs').fetchone())
+    assert reuse(app, revision=1).status_code == 303
+    row, saved = packet(path, 2)
+    assert saved['payload']['identity_status'] == 'confirmed', saved.get('failure')
+    assert saved['revalidation']['identity_decision']['status'] == 'applied'
+    assert saved['revalidation']['adjudication_applied'] is True
+    assert saved['revalidation']['adjudication_policy'] == 'production-preparation'
+    assert saved['identity_decision'] == original['identity_decision']
+    assert saved['identity_inheritance']['source_review_id'] == 1
+    assert saved['identity_inheritance']['source_revision'] == 1
+    assert saved['stages']['verification']['identity_decision_applied'] is True
+    assert saved['stages']['contacts']['recommended_candidate_id']
+    assert saved['stages']['opportunities']['answer']['opportunities']
+    assert row['draft_id'] and saved['draft_status'] == 'pending-review'
+    assert saved['payload']['confidence']['website_ownership'] == 'unverified'
+    assert b'Validated saved organization identity only' in app.test_client().get('/reviews/2').data
+    assert packet(path) == (original_row, original)
+    # Another explicit successor can consume the inherited decision too.
+    assert reuse(app, rid=2).status_code == 303
+    third_row, third = packet(path, 3)
+    assert third['identity_inheritance']['source_review_id'] == 2
+    assert third['payload']['identity_status'] == 'confirmed'
+    with closing(connect(path)) as db:
+        p.guard(db, third_row, third)
+        assert dict(db.execute('SELECT * FROM research_runs').fetchone()) == original_run
+        assert not db.execute('SELECT 1 FROM contacts').fetchone()
+        assert not db.execute('SELECT 1 FROM email_contacts').fetchone()
+    assert backend.research.call_count == 1
+    assert app.test_client().get('/reviews/3/copy').status_code == 409
+    cid = third['payload']['contacts']['recommended_candidate_id']
+    assert action(app, 3, 0, 'contact_approve', candidate_id=cid).status_code == 303
+    assert action(app, 3, 1, 'draft_approve', review_confirmed='yes').status_code == 303
+    assert app.test_client().get('/reviews/3/copy').status_code == 200
+    # Revoking the original decision invalidates successors, including copying.
+    assert action(app, 1, 1, 'identity_reject', reviewer='Synthetic operator', note='Reconsidered identity.').status_code == 303
+    assert app.test_client().get('/reviews/3/copy').status_code == 409
+
+
+@pytest.mark.parametrize('problem', ['decision', 'payload', 'receipt', 'references', 'event', 'rejected', 'revision', 'diagnostic'])
+def test_invalid_saved_identity_never_inherits_or_dispatches(production, problem):
+    app, path, _, backend, _ = confirmed_identity(production)
+    transport = app.config['PREPARATION_DEPENDENCIES']['completion_transport']
+    posts = len(transport.posts)
+    row, saved = packet(path)
+    with closing(connect(path)) as db, db:
+        if problem == 'decision': saved['identity_decision']['payload_sha256'] = 'changed'
+        if problem == 'payload': saved['payload']['name'] = 'Other business'
+        if problem == 'receipt':
+            Path(saved['stages']['verification']['receipt_path']).write_text('{}')
+        if problem == 'references': saved['identity_decision']['adjudication']['source_refs'][0]['document_sha256'] = 'changed'
+        if problem == 'event': saved['events'] = []
+        if problem == 'rejected': saved['identity_decision']['adjudication']['disposition'] = 'rejected'
+        if problem == 'revision': saved['revision'] += 1
+        if problem == 'diagnostic': db.execute("UPDATE research_runs SET diagnostics_json='{}'")
+        db.execute('UPDATE prospect_reviews SET details_json=? WHERE prospect_review_id=?', (p.research.encoded(saved), row['prospect_review_id']))
+    result = reuse(app, revision=1)
+    if problem in ('revision', 'diagnostic'):
+        assert result.status_code == 409
+    else:
+        assert result.status_code == 303
+        successor = packet(path, 2)[1]
+        assert successor['revalidation']['identity_decision']['status'] in ('stale', 'rejected')
+        assert successor['failure']['code'] == 'saved_identity_decision_requires_reconsideration'
+        assert not successor.get('identity_inheritance')
+    assert backend.research.call_count == 1 and len(transport.posts) == posts
+
+
+def test_successor_identity_contradiction_cannot_use_previous_approval(production):
+    app, path, _, backend, _ = confirmed_identity(production)
+    app.config['PREPARATION_DEPENDENCIES']['completion_transport'].citation_mode = 'identity_conflict'
+    assert reuse(app, revision=1).status_code == 303
+    row, saved = packet(path, 2)
+    assert saved['payload']['identity_status'] == 'conflicting'
+    assert saved['revalidation']['identity_decision']['status'] == 'conflicting'
+    assert saved['stages']['verification']['identity_decision_applied'] is False
+    assert saved['stages']['contacts']['outcome'] == 'skipped'
+    assert saved['stages']['opportunities']['outcome'] == 'skipped'
+    assert not row['draft_id'] and backend.research.call_count == 1
+    assert app.test_client().get('/reviews/2/copy').status_code == 409
+
+
+def test_inherited_identity_does_not_supply_a_missing_contact(production):
+    from test_qualified_preparation import independent_sources
+    app, path, ids, backend, _ = production
+    independent_sources(production, missing_website=True)
+    assert start(app, ids[0]).status_code == 303
+    assert action(app, 1, 0, 'identity_confirm', reviewer='Synthetic operator',
+                  note='Reviewed independent carrier publications.', identity_context_confirmed='yes').status_code == 303
+    assert reuse(app, revision=1).status_code == 303
+    row, saved = packet(path, 2)
+    assert saved['payload']['identity_status'] == 'confirmed'
+    assert saved['revalidation']['identity_decision']['status'] == 'applied'
+    assert saved['stages']['opportunities']['answer']['opportunities']
+    assert not saved['stages']['contacts']['recommended_candidate_id']
+    assert saved['stages']['outreach']['status'] == 'abstained'
+    assert not row['draft_id'] and backend.research.call_count == 1
+
+
+def test_changed_source_review_stops_next_successor_dispatch(production, monkeypatch):
+    app, path, _, backend, _ = confirmed_identity(production)
+    original = p.pipeline.stage_result
+    def changed(*args, **kwargs):
+        value = original(*args, **kwargs)
+        if args[1] == 'contacts':
+            row, saved = packet(path)
+            saved['revision'] += 1
+            with closing(connect(path)) as db, db:
+                db.execute('UPDATE prospect_reviews SET details_json=? WHERE prospect_review_id=?',
+                           (p.research.encoded(saved), row['prospect_review_id']))
+        return value
+    monkeypatch.setattr(p.pipeline, 'stage_result', changed)
+    assert reuse(app, revision=1).status_code == 303
+    saved = packet(path, 2)[1]
+    assert saved['failure']['systemic'] and 'opportunities' not in saved['stages']
+    assert backend.research.call_count == 1

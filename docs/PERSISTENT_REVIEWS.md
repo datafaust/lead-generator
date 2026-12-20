@@ -142,6 +142,18 @@ and the selected accepted contact. Review history retains earlier decisions. No
 sending, identity merge, migration, new configuration or manual release setup is
 introduced.
 
+Explicit retained revalidation reuses an applicable approved identity decision,
+including independent-publisher confirmation under the preparation policy. The new
+review preserves the decision's original receipt and payload bindings and records
+its source review, revision and packet fingerprint. Verification uses the approved
+source snapshots without new acquisition or organization research, and rechecks
+identity corroboration and contradictions before applying the confirmation. The
+revalidation details show whether the decision was applied, unavailable, stale,
+rejected or conflicting, with guidance for reconsideration. Approval and copying
+recheck the source review; changed evidence, revisions or revoked decisions block
+inherited confirmation. Contact suitability, contact acceptance, opportunity quality
+and message approval remain independent requirements.
+
 ## Persistence and review
 
 Schema 7 remains unchanged. `preparation_runs` holds settings, accounting
