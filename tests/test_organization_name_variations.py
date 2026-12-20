@@ -119,7 +119,7 @@ def test_corroborated_variations_progress_without_rewriting_research(production,
     'no_sources', 'first_only', 'third_only', 'wrong_phone', 'wrong_address', 'wrong_domain',
     'unrelated_name', 'incomplete', 'injection', 'future_source',
     'semantic_conflict', 'branch_parent', 'fabricated_citation',
-    'legal_form', 'omitted_context', 'second_address', 'unpublished_reported_name', 'postal_conflict',
+    'legal_form', 'second_address', 'unpublished_reported_name', 'postal_conflict',
     'same_site_listing', 'separate_identity_conflict',
 ])
 def test_missing_or_conflicting_corroboration_remains_held(production, problem):
@@ -143,7 +143,6 @@ def test_missing_or_conflicting_corroboration_remains_held(production, problem):
     if problem == 'future_source': docs[1]['retrieved_at'] = '2099-01-01T00:00:00+00:00'
     if problem == 'branch_parent': docs[1]['excerpts'][0] += ' Parent organization only; the branch is a separate business.'
     if problem == 'legal_form': docs[1]['excerpts'][0] = docs[1]['excerpts'][0].replace('Aries Brokerage Services', 'Aries Brokerage Services LLC')
-    if problem == 'omitted_context': docs[1]['excerpts'].append('ZZZ qqq.')
     if problem == 'second_address': docs[1]['excerpts'][0] += ' Other office: 999 Other Road.'
     if problem == 'unpublished_reported_name': docs[0]['excerpts'][0] = docs[0]['excerpts'][0].replace(', Inc.', '')
     if problem == 'postal_conflict': docs[1]['excerpts'][0] = docs[1]['excerpts'][0].replace('10001', '99999')

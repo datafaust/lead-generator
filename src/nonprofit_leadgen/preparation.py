@@ -80,12 +80,19 @@ def review_payload(oid, name, run, identity_hash, stages, failure=None):
         identity = 'unverified'
     findings = (pipeline.findings(receipt, name) if receipt else
                 dict(organization=name, claims=[], information_gaps=[], restrictions=['Incomplete preparation; human review required.']))
-    def confidence(categories):
-        rows = [r for r in (receipt or {}).get('receipts', []) if r['target']['category'] in categories]
+    rows = (receipt or {}).get('receipts', [])
+    def confidence(categories=(), selected=None):
+        rows = selected if selected is not None else [r for r in (receipt or {}).get('receipts', []) if r['target']['category'] in categories]
         statuses = {r['status'] for r in rows}
         return ('conflicting' if statuses & {'contradicted', 'source_mismatch'} else
                 'high' if statuses == {'supported'} else 'medium' if 'supported' in statuses else
                 'low' if 'partially_supported' in statuses else 'unverified')
+    location_rows = [r for r in rows if r['target']['claim_path'].startswith('locations[')]
+    published = '\n'.join(c['quote'] for r in rows if r['status'] in ('supported', 'partially_supported')
+                          for c in r['citations'])
+    contact_publication = bool(re.search(r'[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}|\(?\d{3}\)?[ .-]\d{3}[ .-]\d{4}', published))
+    website = next((r['target']['original_claim'].get('website', '') for r in rows
+                    if r['target']['category'] == 'name_corroboration'), '')
     return dict(organization_id=oid, name=name, findings=findings, restrictions=findings['restrictions'],
         contacts=stages.get('contacts'), opportunity=stages.get('opportunities'), outreach=stages.get('outreach'),
         quality_reviews=[], identity_status=identity,
@@ -96,10 +103,14 @@ def review_payload(oid, name, run, identity_hash, stages, failure=None):
             'conflicting': 'Identity sources materially conflict. Human confirmation cannot override this contradiction.',
             'unverified': 'Preparation is incomplete; available artifacts do not establish the organization association.'}[identity],
         confidence=dict(organization_identity=identity if identity != 'confirmed' else confidence({'identity'}),
-            location='medium; inspect corroborating address sources' if (receipt or {}).get('name_corroboration', {}).get('accepted') or (receipt or {}).get('name_corroboration', {}).get('provisional') else 'unverified',
+            location=confidence(selected=location_rows),
+            attribute_association='conditional; organization confirmation required' if identity in ('provisional', 'held') else identity,
+            website_association='source-published; ownership unverified' if website and re.search(re.escape(website.rstrip('/')) + r'(?![\w.-])', published) else 'unverified',
             organizational_facts=confidence({'operational', 'recent_activity', 'numerical'}),
-            website_ownership='unverified', contact_identity_and_role=confidence({'contact', 'leader'}),
-            contact_information='source-supported; separate acceptance required' if stages.get('contacts', {}).get('recommended_candidate_id') else 'unverified',
+            website_ownership='unverified',
+            contact_identity_and_role=confidence(selected=[r for r in rows
+                if r['target']['category'] in ('contact', 'leader') and r['target'].get('name') and r['target'].get('role')]),
+            contact_information='source-supported; separate acceptance required' if contact_publication else 'unverified',
             opportunities='hypotheses; buying intent unverified'),
         incomplete_stages=[dict(stage=stage, reason=(failure or {}).get('code', 'Not completed'))
                            for stage in pipeline.STAGES[:-1] if stage not in stages],
@@ -390,7 +401,7 @@ def guard(db, row, packet, *, require_identity=True):
         confirmed = bool(payload.get('identity_status') in ('provisional', 'held') and decision and decision.get('receipt_sha256') == digest(receipt)
             and decision.get('payload_sha256') == packet['payload_sha256']
             and decision['adjudication']['disposition'] == 'approved'
-            and adjudicated_name(run, diagnostic, candidate, decision['adjudication'], receipt['sources'], preparation=True,
+            and adjudicated_name(run, diagnostic, candidate, decision['adjudication'], receipt['sources'], preparation=True, supporting_rows=receipt['receipts'],
                 locality={k: val for k, val in research.prepare_input(db, row['organization_id']).items() if k in ('city', 'state', 'zip_code')}))
         if require_identity and not confirmed:
             raise ValueError('organization_identity_requires_confirmation')

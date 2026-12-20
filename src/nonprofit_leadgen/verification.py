@@ -475,17 +475,50 @@ def semantic_diagnostic(exc):
 
 
 def semantic_request(targets, documents, as_of):
+    from .research_identity import street_addresses
     useful = {u for t in targets for u in t['candidate_source_urls']}
     docs = [d for d in documents if any(checks.source_matches(d,u) for u in useful)]
     # Deterministic relevant-block selection, preserving original source indices.
     claim_words = words(' '.join(t['claim'] for t in targets))
-    anchors = {(d['document_id'],i) for t in targets if t.get('name')
-        for d in docs for i,text in enumerate(d['excerpts'])
-        if re.search(r'(?<!\w)' + re.escape(checks.normalized(t['name'])) + r'(?!\w)',checks.normalized(text))}
-    ranked = sorted(((len(claim_words & words(text)) +
-        (100 if (d['document_id'],i) in anchors else 50 if any(
-            did == d['document_id'] and abs(i-j)<=2 for did,j in anchors) else 0), d['document_id'], i, text)
-        for d in docs for i,text in enumerate(d['excerpts'])), key=lambda x:(-x[0],x[1],x[2]))
+    names = {t['name'] for t in targets if t.get('name')}
+    for t in targets:
+        if t['category'] == 'name_corroboration':
+            names.update(t['original_claim'][k] for k in ('claimed', 'reported'))
+    anchors = {(d['document_id'], i) for name in names
+        for d in docs for i, text in enumerate(d['excerpts'])
+        if re.search(r'(?<!\w)' + re.escape(checks.normalized(name)) + r'(?!\w)', checks.normalized(text))}
+    identity = any(t['category'] in ('identity', 'name_corroboration') or
+                   t.get('claim_path', '').startswith('locations[') for t in targets)
+    headings = re.compile(r'^(address|phone|telephone|website|email|office hours|hours|languages spoken|languages|after hours contact)(?::.*)?$', re.I)
+    ranked = []
+    for d in docs:
+        section, start = '', 0
+        for i, text in enumerate(d['excerpts']):
+            heading = headings.fullmatch(text.strip())
+            if heading:
+                section, start = heading[1].lower(), i
+            overlap = len(claim_words & words(text))
+            score = overlap
+            if (d['document_id'], i) in anchors:
+                score += 100
+            elif any(did == d['document_id'] and abs(i-j) <= 2 for did, j in anchors):
+                score += 50
+            # Structured values often have no lexical overlap (Italian, street
+            # numbers, or 9:00–6:00). Carry the relevant heading's meaning forward.
+            relevant_section = (('language' in section and bool(claim_words & {'language', 'languages', 'italian', 'english'}))
+                or ('hours' in section and bool(claim_words & {'hours', 'weekday', 'monday', 'office'})))
+            if relevant_section and i-start <= (3 if 'language' in section else 15):
+                score += 120
+            if identity:
+                if (street_addresses(text) or re.search(r'\b\d{5}(?:-\d{4})?\b|\d{3}[). -]*\d{3}[. -]\d{4}|https?://', text)):
+                    score += 90
+                if heading and section in ('address', 'phone', 'telephone', 'website'):
+                    score += 60
+            # Ordinary heading/value pairs retain the value even without overlap.
+            if section and 0 < i-start <= 2 and words(section) & claim_words:
+                score += 60
+            ranked.append((score, d['document_id'], i, text))
+    ranked.sort(key=lambda x: (-x[0], x[1], x[2]))
     selected, size = {}, 0
     for score, did, i, text in ranked:
         if not score or size + len(text) > 6500:
@@ -777,14 +810,14 @@ def verify_research_run(db, run_id, *, directory='data/verification', documents=
         if corroborate_name:
             from .research_identity import name_corroboration_supported
             row = next(r for r in report['receipts'] if r['target']['category'] == 'name_corroboration')
-            accepted = (name_corroboration_supported(row, row['target'], documents)
+            accepted = (name_corroboration_supported(row, row['target'], documents, supporting_rows=report['receipts'])
                         and not any(r['target']['category'] == 'identity' and
                                     r['status'] in ('contradicted', 'source_mismatch') for r in report['receipts']))
             plausible = (qualified_preparation and not accepted
                 and not any(r['target']['category'] in ('identity', 'name_corroboration')
                             and r['status'] in ('contradicted', 'source_mismatch', 'invalid_verification_output')
                             for r in report['receipts'])
-                and name_corroboration_supported(row, row['target'], documents, provisional=True))
+                and name_corroboration_supported(row, row['target'], documents, provisional=True, supporting_rows=report['receipts']))
             report['name_corroboration'] = dict(accepted=accepted, human_review_status='pending')
             if plausible:
                 report['name_corroboration']['provisional'] = True

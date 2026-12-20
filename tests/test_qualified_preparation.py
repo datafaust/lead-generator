@@ -342,3 +342,183 @@ def test_independent_identity_reuses_retained_research_without_website(productio
     assert action(app, 2, 0, 'identity_confirm', reviewer='Synthetic operator', note='Reviewed independent carrier publications.',
                   identity_context_confirmed='yes').status_code == 303
     assert backend.research.call_count == 1 and len(transport.posts) == posts
+
+
+def split_carriers(production, *, name_only_first=False):
+    """Offline retained shape from #46; unrelated copy exercises bounded selection."""
+    from nonprofit_leadgen.research_openrouter import parse_response
+    from test_research import response
+    app, path, ids, backend, _ = production
+    deps, transport = independent_sources(production)
+    with closing(connect(path)) as db, db:
+        db.execute("UPDATE organizations SET city='Middle Village',state='NY',zip_code='11379-2658',website='https://ariesbrokerage.com' WHERE organization_id=?", (ids[0],))
+    docs = deps['documents']
+    marketing = ['Home and auto coverage options', 'Request a quote online', 'Find local insurance agents',
+                 'Claims help and billing support', 'Explore commercial vehicle coverage', 'Privacy and accessibility',
+                 'Customer resources and policy documents', 'Insurance products for your business']
+    docs[0]['excerpts'] = [f'Travelers {marketing[i % len(marketing)]} (background item {i})' for i in range(98)]
+    docs[1]['excerpts'] = [f'Progressive {marketing[(i+3) % len(marketing)]} (background item {i})' for i in range(131)]
+    for index, text in {1:'Aries Brokerage Services Inc', 3:'75-34 Metropolitan Ave',
+        4:'Middle Village, New York 11379', 5:'Get Directions718.326.2133',
+        45:'Travelers authorized agency; our appointed agent offers commercial coverage.',
+        50:'Published accounting services.'}.items():
+        docs[0]['excerpts'][index] = text
+    for index, text in {0:'Aries Brokerage Services, Inc. Insurance, Middle Village: (718) 326-2133',
+        13:'Address:',14:'75-34 Metropolitan Av, Middle Village, NY 11379',15:'Phone:',16:'(718) 326-2133',
+        17:'Website:',18:'https://ariesbrokerage.com',20:'Office hours',
+        33:'After hours contact',34:'By appointment',35:'Languages spoken',36:'English',37:'Italian',
+        45:'Find a Progressive independent insurance agent; compare coverage options.',
+        50:'Do not use our agent contact form for commercial marketing.'}.items():
+        docs[1]['excerpts'][index] = text
+    for index, text in enumerate(['Monday','9:00–6:00','Tuesday','9:00–6:00','Wednesday','9:00–6:00',
+                                  'Thursday','9:00–6:00','Friday','9:00–6:00','Saturday','Closed','Sunday'], 20):
+        docs[1]['excerpts'][index] = text if index != 20 else 'Office hours: Monday'
+    docs.append(dict(document_id='doc3', url='https://hagerty.example/agency/aries',
+        retrieved_at=docs[0]['retrieved_at'], html_sha256='c'*64,
+        excerpts=[f'Hagerty classic coverage background item {i}' for i in range(53)]))
+    for index, text in {22:'Aries Brokerage Services, INC',23:'7534 Metropolitan Ave. Middle Village, NY 11379-2658',
+        24:'Phone: (718)-326-2133',25:'Email: angela@ariesbrokeragenyc.com',
+        40:'Our licensed agency member offers classic vehicle insurance.'}.items():
+        docs[2]['excerpts'][index] = text
+    original = backend.research.side_effect
+    def research(identity, settings):
+        data = original(identity, settings).dossier
+        data['evidence'].append(dict(data['evidence'][0], id='e3', url=docs[2]['url']))
+        data['organization_identity']['website'] = 'https://ariesbrokerage.com'
+        if name_only_first:
+            data['organization_identity']['evidence_ids'] = ['e1']
+        data['locations'] = [dict(text='75-34 Metropolitan Avenue, Middle Village, NY 11379; (718) 326-2133',
+                                  kind='source_reported', evidence_ids=['e1','e2','e3'])]
+        data['operational_signals'] = [dict(text='Languages spoken: Italian and English', kind='source_reported', evidence_ids=['e2']),
+            dict(text='Office hours: Monday through Friday 8:00–5:00', kind='source_reported', evidence_ids=['e2']),
+            dict(text='Published email: angela@ariesbrokeragenyc.com', kind='source_reported', evidence_ids=['e3']),
+            dict(text='Do not use our agent contact form for commercial marketing.', kind='source_reported', evidence_ids=['e2'])]
+        result = parse_response(response(data)); result.metrics['retry_count'] = 0
+        return result
+    backend.research.side_effect = research
+    original_request = transport._request
+    def request(method, path, key, settings, payload=None):
+        body, duration = original_request(method, path, key, settings, payload)
+        if method == 'POST':
+            public = json.loads(payload['messages'][1]['content'].split('\n',1)[1])
+            if public.get('claims'):
+                t = public['claims'][0]
+                row = json.loads(body['choices'][0]['message']['content'])['results'][0]
+                candidates = [(d['document_id'], b) for d in public['sources'] for b in d['blocks']
+                    if 'background item' not in b['text'] and b['text'] not in ('Address:', 'Phone:', 'Website:')]
+                row['citations'] = [dict(document_id=did, excerpt_index=b['excerpt_index'])
+                    for did, b in candidates][:8]
+                if 'Office hours:' in t['claim']:
+                    row.update(status='contradicted', explanation='Published weekday hours are 9:00–6:00, differing from the offline 8:00–5:00 claim.')
+                elif t['category'] in ('identity', 'name_corroboration'):
+                    row['status'] = 'partially_supported'
+                body['choices'][0]['message']['content'] = json.dumps(dict(results=[row]))
+        return body, duration
+    transport._request = request
+    return deps, transport
+
+
+@pytest.mark.parametrize('name_only_first', [False, True])
+def test_split_carriers_bounded_preparation_and_durable_confirmation(production, name_only_first):
+    app, path, ids, backend, _ = production
+    _, transport = split_carriers(production, name_only_first=name_only_first)
+    assert start(app, ids[0]).status_code == 303
+    row, saved = packet(path)
+    receipt = saved['stages']['verification']
+    assert saved['payload']['identity_status'] == 'provisional'
+    assert [len(d['excerpts']) for d in receipt['sources']] == [98,131,53]
+    assert saved['payload']['confidence']['location'] == 'high'
+    assert saved['payload']['confidence']['contact_information'].startswith('source-supported')
+    assert saved['payload']['confidence']['website_ownership'] == 'unverified'
+    assert saved['payload']['confidence']['contact_identity_and_role'] == 'unverified'
+    assert saved['payload']['confidence']['website_association'].startswith('source-published')
+    assert saved['payload']['opportunity']['answer']['opportunities']
+    assert not saved['payload']['contacts']['recommended_candidate_id']
+    assert saved['payload']['outreach']['status'] == 'abstained' and row['draft_id'] is None
+    rows = receipt['receipts']
+    assert next(r for r in rows if r['target']['claim_path'].startswith('locations['))['status'] == 'supported'
+    assert next(r for r in rows if 'Languages spoken:' in r['target']['claim'])['status'] == 'supported'
+    assert next(r for r in rows if 'Published email:' in r['target']['claim'])['status'] == 'supported'
+    assert any('commercial marketing' in c['claim'] for c in saved['payload']['findings']['claims'])
+    assert not saved['payload']['contacts']['candidates']
+    assert next(r for r in rows if 'Office hours:' in r['target']['claim'])['status'] == 'contradicted'
+    for post in transport.posts:
+        public = json.loads(post['messages'][1]['content'].split('\n',1)[1])
+        if not public.get('claims'): continue
+        blocks = [b['text'] for d in public['sources'] for b in d['blocks']]
+        assert len(blocks) <= 12
+        claim = public['claims'][0]['claim']
+        if 'Languages spoken:' in claim: assert {'Languages spoken','English','Italian'} <= set(blocks)
+        if 'Office hours:' in claim: assert any('9:00' in b for b in blocks)
+        if public['claims'][0]['category'] == 'name_corroboration' and not name_only_first:
+            assert '75-34 Metropolitan Av, Middle Village, NY 11379' in blocks
+            assert '(718) 326-2133' in blocks
+            assert {'Address:', 'Phone:', 'Website:', 'https://ariesbrokerage.com'} <= set(blocks)
+    assert action(app, 1, 0, 'contact_approve', candidate_id='mailbox-spelling').status_code == 409
+    assert app.test_client().get('/reviews/1/copy').status_code == 409
+    posts = len(transport.posts)
+    assert decide(app, 0, identity_context_confirmed='yes').status_code == 303
+    assert create_app(path).test_client().get('/reviews/1').status_code == 200
+    with closing(connect(path)) as db:
+        p.guard(db, packet(path)[0], packet(path)[1])
+    assert len(transport.posts) == posts and backend.research.call_count == 1
+
+
+@pytest.mark.parametrize('problem', ['number','street','locality','unit','phone','domain','late_conflict','incomplete'])
+def test_split_carrier_contradictions_preserve_supported_attributes_and_block_confirmation(production, problem):
+    app, path, ids, _, _ = production
+    deps, _ = split_carriers(production)
+    doc = deps['documents'][1]
+    if problem == 'number': doc['excerpts'][14] = doc['excerpts'][14].replace('75-34', '75-35')
+    if problem == 'street': doc['excerpts'][14] = doc['excerpts'][14].replace('Metropolitan', 'Other')
+    if problem == 'locality': doc['excerpts'][14] = doc['excerpts'][14].replace('Middle Village', 'Other City')
+    if problem == 'unit':
+        deps['documents'][0]['excerpts'][3] += ' Apt 1'
+        doc['excerpts'][14] += ' Apartment 2'
+    if problem == 'phone': doc['excerpts'][16] = '(718) 326-9999'
+    if problem == 'domain': doc['excerpts'][18] = 'https://unrelated.example'
+    if problem == 'late_conflict':
+        doc['excerpts'][120] = 'Aries Brokerage Services Inc, 999 Other Road, Middle Village, NY 11379.'
+    if problem == 'incomplete': doc['incomplete'] = True
+    assert start(app, ids[0]).status_code == 303
+    saved = packet(path)[1]
+    if problem == 'incomplete':
+        assert saved['payload'] is None  # Existing incomplete-source integrity stop remains intact.
+        assert saved['stages']['verification']['status'] == 'identity_held'
+        assert decide(app, 0, identity_context_confirmed='yes').status_code == 409
+        return
+    assert saved['payload']['identity_status'] in ('held','conflicting')
+    assert saved['payload']['confidence']['location'] == 'high'
+    assert saved['payload']['confidence']['contact_information'].startswith('source-supported')
+    assert saved['payload']['confidence']['contact_identity_and_role'] == 'unverified'
+    assert saved['stages']['opportunities']['outcome'] == 'skipped'
+    assert decide(app, 0, identity_context_confirmed='yes').status_code == 409
+    assert app.test_client().get('/reviews/1/copy').status_code == 409
+
+
+def test_cross_claim_support_requires_original_location_source_bindings(production):
+    import copy
+    from nonprofit_leadgen.research_identity import name_corroboration_supported
+    app, path, ids, _, _ = production
+    split_carriers(production, name_only_first=True)
+    start(app, ids[0])
+    receipt = packet(path)[1]['stages']['verification']
+    name = next(r for r in receipt['receipts'] if r['target']['category'] == 'name_corroboration')
+    location = next(r for r in receipt['receipts'] if r['target']['claim_path'].startswith('locations['))
+    def supported(rows, target=None):
+        return name_corroboration_supported(name, target or name['target'], receipt['sources'],
+                                            provisional=True, supporting_rows=rows)
+    assert not supported([])
+    assert supported([location])
+    target = copy.deepcopy(name['target'])
+    target['original_claim']['locality']['zip_code'] = '11379'
+    assert supported([location], target)  # Five-digit claim also accepts ZIP+4 publication.
+    for problem in ('unsupported','unrelated','foreign_url','fabricated'):
+        row = copy.deepcopy(location)
+        if problem == 'unsupported': row['status'] = 'insufficient_evidence'
+        if problem == 'unrelated': row['target']['claim_path'] = 'services[0]'
+        if problem == 'foreign_url': row['target']['candidate_source_urls'] = ['https://unrelated.example']
+        if problem == 'fabricated':
+            for c in row['citations']: c['quote'] = 'Invented publication.'
+        assert not supported([row]), problem
+    assert location['status'] == 'supported' and name['status'] == 'partially_supported'

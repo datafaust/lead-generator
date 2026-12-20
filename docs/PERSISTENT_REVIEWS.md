@@ -106,7 +106,11 @@ Qualitative confidence comes from existing claim statuses (all supported: high;
 mixed supported: medium; only partial support: low; no support: unverified;
 contradictions: conflicting). Identity has its own overall assessment and remains
 separate from website ownership, contact suitability and opportunity quality.
-Website ownership remains unverified; human name confirmation does not upgrade it.
+Location confidence follows the location claim's source support even while the
+organization association awaits confirmation. Website association is shown separately
+from ownership, and published contact information separately from a qualified
+person/role. Website ownership remains unverified; human name confirmation does not
+upgrade it.
 
 The normal review shows the provisional association, original identity receipts,
 all supporting/conflicting source blocks, supported findings, verification gaps,
@@ -146,8 +150,15 @@ isolated accounting scopes are not silently converted into production scopes.
 
 New preparation attempts resolve narrow organization-name variations using the
 existing acquisition and semantic verifier, with the provisional independent-source
-path described above. Unsupported address formats and omitted context retain a
-review hold rather than invoking fuzzy identity matching.
+path described above. Semantic requests remain capped at 12 blocks and 6,500 excerpt
+characters, with structured headings and adjacent values prioritized. Complete
+acquisition can support provisional association even when only a bounded subset was
+sent to the verifier. Identity also reuses independently supported identity/location
+claims through their original source bindings; original assessments remain unchanged.
+All relevant acquired evidence is inspected for contradictions, provenance and safety.
+Queens hyphenated/compact street numbers require matching street and NY locality/ZIP
+context; common suffix and ZIP+4 representations are supported. Incomplete acquisition
+and unsupported address formats retain their existing holds.
 
 The verification receipt binds both names, original research and acquired sources.
 It permits only the current preparation to proceed; original research status,
