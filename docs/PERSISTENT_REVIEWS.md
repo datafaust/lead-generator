@@ -239,3 +239,66 @@ acquisition restrictions, Jinja escaping, safe links, parameterized SQL, origin 
 CSRF checks remain in force. No sending capability is added. Owner merge is
 required for release; humans must assess research quality, recipient suitability
 and each message. Local tests do not establish live-provider factual quality.
+
+## Rejected opportunity evidence and historical holds (issue #54)
+
+Unknown model-generated opportunity evidence IDs now produce
+`completion_structure_rejected` in production preparation after independent billing,
+completion and tool checks pass. The opportunity output remains rejected, with its
+original bounded text, usage, actual cost and `unknown_opportunity_evidence_id`
+reason in the private `rejected-*.json` artifact beside the billing directory.
+Completed research, verification, contact qualification and inherited identity
+adjudication remain in the partial review. Opportunities and outreach are explicitly
+incomplete; no IDs are repaired, no paid retry runs, and no draft is approved.
+Input integrity, unsafe sources, unexpected tools and unresolved accounting still
+fail closed.
+
+The existing Sidakis preparation #19 / review #23 predates this classification.
+Deploying the fix does not rewrite its `stop: true` settlement or automatically
+release its hold. A trusted operator can use the existing semantic historical
+resolution contract (`research_history.resolved_semantic`):
+
+1. Preserve the database and its `.preparation/` directory together. Inspect the
+   original rejected output and the opportunity request's reserved/settled files
+   under `/app/data/nonprofits.db.preparation/19/billing/`. Confirm that
+   `run6-office_hours[1]` is absent from the supplied claims, completion is `stop`
+   with native `completed`, and independent retained billing agrees on request ID,
+   actual cost and `usage.cost` ($0.00246050 for this request). Review all 16
+   reservations/settlements and the reported $0.01429822 total against retained
+   evidence; these reported figures alone do not prove settlement. Resolve any
+   security, tool-use, integrity or accounting concerns before proceeding.
+2. With operational authorization, create the existing private, mode-0600
+   `historical-resolutions.json` inside that **billing directory**. Do not change
+   any original reservation, settlement, rejected output or accounting snapshot.
+   The root has `version: 1`, `journal` equal to the absolute resolved billing
+   directory, and `attempts` keyed by the request filename stem
+   (`34c80120a65b4f97bc5f263f4b30067b` for the reported failure).
+   Its entry requires `intent_sha256` and `settlement_sha256`, computed with
+   `research_identity.digest` on the parsed original JSON; `disposition` equal to
+   `historical_dispatch_only`; `failure_class` equal to `content_only`;
+   `billing_settled: true`; `systemic_security_review: resolved`;
+   `unresolved_concerns: []`; nonempty human `reviewer`, `billing_basis` and
+   `concerns_and_resolution`; and a timezone-aware `reviewed_at` between settlement
+   and now. `billing_evidence` contains an absolute local `path`, the SHA-256 of
+   that file's original bytes in `sha256`, and a `metrics_pointer` list locating
+   its retained metrics (for example `["metrics"]` for an independently retained
+   rejected-output artifact). The metrics must corroborate request ID,
+   `cost_kind: actual`, `actual_cost` and original `usage.cost`. Do not fabricate
+   missing evidence or treat a copied settlement as independent corroboration.
+   See [the shared billing-evidence contract](HISTORICAL_DISPATCH.md#local-operator-record-contract)
+   for bounds and safety checks; this semantic sidecar uses `journal`/`attempts`,
+   rather than the research-only `database`/`runs` fields.
+3. Open review #23 in `/reviews`, confirm the stopped attempt has been reviewed,
+   and select **Reconcile and close stopped attempt**. All-history reconciliation
+   still checks costs, request uniqueness, reservations, tool/completion metadata
+   and immutable journal snapshots. Unknown charges, missing evidence, changed
+   bindings or unresolved concerns continue to block closure. Closing records a
+   review event and releases only the dispatch hold; it neither accepts the
+   opportunities nor dispatches a request.
+4. If further preparation is wanted, explicitly authorize a new attempt through
+   the normal review controls. Applicable completed research and approved identity
+   can be reused through retained revalidation. The old journal remains historical
+   and cannot itself dispatch again. Original charges remain in cumulative spend;
+   contact acceptance and each message approval remain separate human actions.
+
+No production resolution is installed by this change.

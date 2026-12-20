@@ -1,3 +1,17 @@
+## Opportunity evidence rejection — issue #54 (2026-12-20)
+
+Production preparation treats an unknown model-generated opportunity evidence ID
+as an explicit content rejection after independent completion, billing and tool
+checks. Original rejected output, usage, cost and diagnostic reason are retained;
+completed stages and inherited identity remain reviewable, with opportunities and
+outreach incomplete. No repair, retry, approval or sending is added. Other input,
+security and accounting failures keep their holds. Historical holds require the
+existing explicit operator resolution; original billing records stay unchanged.
+Validation: 1,572 offline tests passed, 18 private-artifact skips; dependency,
+lock and whitespace checks passed. Local Docker checks require the unavailable
+daemon socket. No live requests or production changes.
+See [the recovery procedure](docs/PERSISTENT_REVIEWS.md#rejected-opportunity-evidence-and-historical-holds-issue-54).
+
 ## Qualified preparation and consolidated identity review — issue #42 (2026-12-19)
 
 Canonical preparation now continues provisionally for narrow name variations

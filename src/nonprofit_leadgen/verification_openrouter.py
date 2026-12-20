@@ -26,6 +26,10 @@ CLAIM_FIELDS = {'claim_id', 'claim', 'category', 'name', 'role', 'email',
                 'candidate_source_urls', 'evidence_ids', 'claim_path', 'priority', 'original_claim'}
 
 
+class CompletionStructureError(ValueError):
+    """Explicit output-only rejection, raised after input integrity validation."""
+
+
 class OpenRouterVerifier:
     def __init__(self, directory, budget, transport=None):
         if type(budget) not in (int, float) or not math.isfinite(budget) or not 0 < budget <= .25:
@@ -135,7 +139,7 @@ class OpenRouterVerifier:
                     error = self.failure(str(exc), metrics)
             except (ValueError, KeyError, TypeError, RecursionError) as exc:
                 from .research_schema import DossierValidationError
-                structural = (isinstance(exc, json.JSONDecodeError) or
+                structural = (isinstance(exc, (json.JSONDecodeError, CompletionStructureError)) or
                     isinstance(exc, DossierValidationError) and all(e['code'] in {
                         'missing_required_field', 'invalid_field_type', 'unexpected_json_structure',
                         'invalid_enum', 'size_limit', 'length_limit'} for e in exc.errors))
