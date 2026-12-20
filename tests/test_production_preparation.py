@@ -28,6 +28,10 @@ def production(tmp_path, monkeypatch):
     app = wsgi.application()
     app.config['PREPARATION_DEPENDENCIES'] = dict(research_settings=replace(SETTINGS, batch_budget=.5),
         research_backend=backend, completion_transport=transport, documents=documents(), acquire=False)
+    # Publish the claimed identity as well as the service/channel. The old fixture
+    # supplied no identity block and accidentally exercised an invalid citation.
+    app.config['PREPARATION_DEPENDENCIES']['documents'][0]['excerpts'][0] += (
+        ' Production fixture 0 and Production fixture 1 https://example.org')
     return app, path, ids, backend, transport
 
 
@@ -353,7 +357,9 @@ def test_uncharged_api_rejection_allows_intentional_recovery(production, status)
     assert start(app, ids[0]).status_code == 303
     assert session.request.call_count == 1  # No catalog call, automatic retry or later claim dispatch.
     saved = packet(path)[1]
-    assert saved['failure'] == dict(stage='verification', code=f'provider_http_{status}', systemic=False)
+    assert {k: saved['failure'][k] for k in ('stage', 'code', 'systemic')} == dict(stage='verification', code=f'provider_http_{status}', systemic=False)
+    assert saved['payload']['incomplete_stages']
+    assert saved['stages']['verification']['receipt_path'] == saved['failure']['receipt_path']
     assert f'provider_http_{status}'.encode() in app.test_client().get('/reviews/1').data
     with closing(connect(path)) as db:
         assert p.reconcile(db) == .03  # Completed research only; no invented completion charge.
@@ -362,7 +368,7 @@ def test_uncharged_api_rejection_allows_intentional_recovery(production, status)
     assert packet(path, 2)[1]['payload']
     assert packet(path, 2)[1]['stages']['research']['reused']
     assert backend.research.call_count == 1
-    assert not packet(path)[1]['payload']  # Original failure remains a failure.
+    assert packet(path)[1] == saved  # Original failure and its review findings remain unchanged.
 
 
 def test_legacy_preflight_hold_recovery_rechecks_accounting_and_reuses_research(production, monkeypatch):
@@ -455,7 +461,7 @@ def test_settled_completion_exhaustion_is_not_a_financial_hold(production):
     app.config['PREPARATION_DEPENDENCIES']['completion_transport'] = exhausted
     start(app, ids[0])
     saved = packet(path)[1]
-    assert saved['failure'] == dict(stage='verification', code='provider_incomplete', systemic=False)
+    assert {k: saved['failure'][k] for k in ('stage', 'code', 'systemic')} == dict(stage='verification', code='provider_incomplete', systemic=False)
     assert len(exhausted.posts) == 1
     with closing(connect(path)) as db:
         assert p.reconcile(db) == pytest.approx(.031)
@@ -553,7 +559,12 @@ def test_length_limited_verification_retains_subset_and_explicit_attempt_reuses_
     dependencies['completion_transport'] = exhausted
     assert start(app, ids[0]).status_code == 303
     failed = packet(path)[1]
-    assert failed['failure'] == dict(stage='verification', code='provider_incomplete', systemic=False)
+    assert {k: failed['failure'][k] for k in ('stage', 'code', 'systemic')} == dict(stage='verification', code='provider_incomplete', systemic=False)
+    assert failed['payload']['identity_status'] == 'unverified'
+    assert failed['payload']['incomplete_stages']
+    assert failed['stages']['verification']['supported_factual_subset']['facts']
+    assert app.test_client().get('/reviews/1').status_code == 200
+    assert action(app, 1, 0, 'contact_approve', candidate_id='invented').status_code == 409
     assert len(exhausted.posts) == 2  # No retry or further semantic dispatch.
     with closing(connect(path)) as db:
         journal = Path(p.journals(db)[0])

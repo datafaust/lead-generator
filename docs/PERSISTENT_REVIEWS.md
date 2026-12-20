@@ -86,15 +86,27 @@ acceptance and draft approval remain mandatory, and there is no sending.
 
 ## Qualified preparation and identity review
 
-For a narrow name variation with partial or insufficient semantic equivalence,
-canonical preparation can continue provisionally when complete acquired
-first-party and independent listing blocks agree on the name, website, street
-address, with consistent phones where both publish one. Missing phone evidence
-does not establish a conflict. Both names and their relationship remain bound to the receipt.
-Contradictory identity, incompatible legal forms, branch/parent ambiguity,
-implausible association, missing corroboration and unsafe/incomplete context
-remain stops. This conservative gate uses common US street suffixes; it does not
-perform fuzzy organization matching.
+Canonical preparation retains the existing first-party plus independent-listing
+corroboration path. Narrow name variations can also continue provisionally without
+a website when acquired professional publishers describe their relationship to the
+business and agree on name, full street address and imported locality, with
+consistent phones where available. Separate publisher domains and distinct accounts
+are required; copied/syndicated listings, generic URL counts, shared addresses,
+conflicting legal forms and branch/parent ambiguity do not qualify. The bounded
+recognizer supports common US street suffixes and explicit professional relationship
+language; unfamiliar formats remain available for human review.
+
+Held or conflicting identities now reach the same consolidated review with supported
+findings preserved, while contacts, opportunities and drafting are explicitly skipped.
+An exact imported name alone does not establish identity. Settled incomplete attempts
+also expose available stage results, failure reasons and retained-research controls;
+absent stages remain absent. Systemic, security and accounting failures still stop.
+
+Qualitative confidence comes from existing claim statuses (all supported: high;
+mixed supported: medium; only partial support: low; no support: unverified;
+contradictions: conflicting). Identity has its own overall assessment and remains
+separate from website ownership, contact suitability and opportunity quality.
+Website ownership remains unverified; human name confirmation does not upgrade it.
 
 The normal review shows the provisional association, original identity receipts,
 all supporting/conflicting source blocks, supported findings, verification gaps,
@@ -104,8 +116,9 @@ facts or a suitable general inquiry channel can still produce abstention.
 
 Enter a reviewer name and rationale to **Confirm organization match**, **Reject
 organization match**, or **Defer identity decision**. Confirmation also requires
-the explicit context/contradictions checkbox and an acquired first-party block
-naming the researched organization. Decisions persist in the existing review JSON
+the explicit context/contradictions checkbox and acquired corroboration through
+one of the eligible source paths. Held identities offer the same controls, but
+confirmation cannot override conflicting evidence or missing corroboration. Decisions persist in the existing review JSON
 and event history, bound to the original input/output/diagnostic, source snapshots,
 verification receipt and preparation payload. The original packet, research and
 charges are unchanged. Recording a decision makes no provider calls and never
@@ -131,15 +144,10 @@ the existing persistent state volume. Preserve this directory with database
 backups; losing or modifying accounting/evidence files causes a hold. Historical
 isolated accounting scopes are not silently converted into production scopes.
 
-New preparation attempts can resolve narrow organization-name variations through
-the existing source acquisition and semantic verifier. Capitalization, whitespace,
-limited punctuation and recognized legal suffixes require complete acquired
-first-party and external-listing evidence: the reported name must appear on the
-organization's site, and matching street address, telephone and listing website
-must corroborate the identity. Conflicting legal forms, domains, addresses,
-branch/parent ambiguity, missing evidence or omitted context retain a review hold.
-The bounded address recognizer supports common US street suffixes; unsupported
-formats require review rather than fuzzy matching.
+New preparation attempts resolve narrow organization-name variations using the
+existing acquisition and semantic verifier, with the provisional independent-source
+path described above. Unsupported address formats and omitted context retain a
+review hold rather than invoking fuzzy identity matching.
 
 The verification receipt binds both names, original research and acquired sources.
 It permits only the current preparation to proceed; original research status,

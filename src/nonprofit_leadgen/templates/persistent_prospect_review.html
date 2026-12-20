@@ -1,6 +1,7 @@
 {% extends 'base.html' %}
 {% from 'review_values.html' import values %}
 {% macro packet(item) %}{% if item is mapping %}{{ values(item) }}{% if item.url is defined and item.url|website_href %}<a href="{{ item.url|website_href }}" rel="noreferrer">Open source</a>{% endif %}{% else %}<pre class="review-text">{{ item|tojson(indent=2) }}</pre>{% endif %}{% endmacro %}
+
 {% block title %}{{ row.name or row.organization_id }} · Review{% endblock %}
 {% block content %}
 <a href="{{ url_for('persistent_review_queue') }}">← Review queue</a>
@@ -16,14 +17,7 @@
 {% if row.details.failure %}{% for error in row.details.failure.validation_errors %}<p>{{ error.path }}: {{ error.code }} — {{ error.message }}</p>{% endfor %}{% endif %}
 {% if row.preparation_status in ('running','interrupted') %}<form method="post" action="{{ url_for('reconcile_preparation', review_id=row.prospect_review_id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="revision" value="{{ row.details.revision }}"><label><input type="checkbox" name="review_confirmed" value="yes" required> I reviewed the retained failure and corrected its cause. Close the hold only if all charges reconcile; do not retry.</label><button>Reconcile and close stopped attempt</button></form>{% endif %}
 <details><summary>Human review history</summary>{% for event in row.details.events %}<p>{{ event.recorded_at }} · {{ event.action }}</p><pre>{{ event.details_json }}</pre>{% else %}<p>No review actions.</p>{% endfor %}</details>{% endif %}
-{% if row.can_revalidate %}
-<section class="panel"><h2>Reuse retained research</h2>
-<p>Revalidate the original output with the current validator. A separate attempt preserves the original failure and cost. No new research request is made. Failed revalidation stops with its diagnostic. A structural pass does not verify identity or contacts.</p>
-<form method="post" action="{{ url_for('revalidate_prospect', review_id=row.prospect_review_id) }}">
-<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="revision" value="{{ row.details.revision or 0 }}"><input type="hidden" name="expected_attempt" value="{{ row.revalidation_expected_attempt }}">
-<label><input type="checkbox" name="reuse_confirmed" value="yes" required> I authorize revalidation and, if eligible, source verification, contact qualification, opportunity analysis and draft preparation within the existing $0.50 attempt budget. Human review is still required; no sending.</label>
-<button>Revalidate retained output and prepare</button></form></section>
-{% endif %}
+{% include 'retained_research_controls.html' %}
 {% if row.details.revalidation %}<section class="panel"><h2>Retained-output revalidation</h2>{{ values(row.details.revalidation) }}</section>{% endif %}
 <section class="panel"><h2>Organization / business</h2>
 {% if row.organization %}<a href="{{ url_for('detail', lead_id=row.organization_id) }}">Open organization</a>

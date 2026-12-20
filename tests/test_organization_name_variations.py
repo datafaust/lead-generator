@@ -149,8 +149,13 @@ def test_missing_or_conflicting_corroboration_remains_held(production, problem):
     if problem == 'postal_conflict': docs[1]['excerpts'][0] = docs[1]['excerpts'][0].replace('10001', '99999')
     assert start(app, ids[0]).status_code == 303
     _, saved = packet(path)
-    assert saved['failure']['stage'] == 'verification'
-    assert 'contacts' not in saved['stages'] and saved['payload'] is None
+    if problem in ('injection',):
+        assert saved['failure']['stage'] == 'verification' and saved['payload'] is None
+    else:
+        assert saved['payload']['identity_status'] in ('held', 'conflicting')
+        assert saved['stages']['contacts']['outcome'] == 'skipped'
+        assert saved['stages']['opportunities']['outcome'] == 'skipped'
+        assert saved['stages']['outreach']['status'] == 'abstained'
     assert backend.research.call_count == 1
     with closing(connect(path)) as db:
         assert not db.execute('SELECT 1 FROM contacts').fetchone()
@@ -219,4 +224,5 @@ def test_case_variation_also_needs_corroboration(production):
     deps, _, _ = configure(production, 'ARIES BROKERAGE SERVICES')
     deps['documents'].clear()
     start(app, ids[0])
-    assert packet(path)[1]['failure']['code'] == 'organization_name_requires_review'
+    assert packet(path)[1]['payload']['identity_status'] == 'held'
+    assert packet(path)[1]['stages']['opportunities']['outcome'] == 'skipped'

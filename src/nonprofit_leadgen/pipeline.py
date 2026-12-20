@@ -96,7 +96,9 @@ def findings(report, name):
             claims.append(dict(claim_id=fact['claim_id'], claim=fact['verified_claim'],
                                disposition='retain_source_reported', citations=citations))
     restrictions = (["Provisional organization association: name equivalence is unresolved. Findings and hypotheses are conditional on this match; draft only, no acceptance or outreach approval."]
-                    if report.get('status') == 'identity_provisional' else [])
+                    if report.get('status') == 'identity_provisional' else
+                    ['Organization association held: findings retained for review only; downstream generation unavailable.']
+                    if report.get('status') in ('identity_held', 'identity_conflicting') else [])
     return dict(organization=name, claims=claims,
                 information_gaps=report['supported_factual_subset']['information_gaps'],
                 restrictions=restrictions + ['Automated source support; human review pending. Published workflows do not establish deficiencies, budgets or buying intent.'])
@@ -418,17 +420,27 @@ def stage_result(db, stage, prior, run, oid, name, verification_directory, docum
             retained_revalidation=retained_revalidation, qualified_preparation=qualified_preparation)
         if value.get('semantic_stop'):
             stop = value['semantic_stop']
-            raise v.SemanticFailure(stop['code'], systemic=stop['systemic'],
+            raise v.SemanticFailure(stop['code'], systemic=stop['systemic'], receipt_path=value['receipt_path'],
                 **({'provider_error': stop['provider_error']} if stop.get('provider_error') else {}))
         if value['status'] in ('failed', 'interrupted'):
             raise v.SemanticFailure('verification_invalid_input_or_receipt', systemic=True)
         if qualified_preparation and any(r['target']['category'] == 'identity'
                 and r['status'] in ('contradicted', 'source_mismatch') for r in value['receipts']):
-            raise v.SemanticFailure('organization_identity_conflict', receipt_path=value['receipt_path'])
-        if value['status'] == 'identity_held':
+            if value['status'] != 'identity_conflicting':
+                raise ValueError('identity_conflict_receipt_mismatch')
+        if value['status'] == 'identity_held' and not qualified_preparation:
             raise v.SemanticFailure('organization_name_requires_review', receipt_path=value['receipt_path'])
         if any(v.checks.INJECTION.search(q) for d in value['sources'] for q in d['excerpts']):
             raise ValueError('suspicious_source_instructions')
+    elif qualified_preparation and prior['verification']['status'] in ('identity_held', 'identity_conflicting'):
+        reason = 'Organization identity requires review; no safe downstream association.'
+        if stage == 'contacts':
+            value = dict(outcome='skipped', reason=reason, candidates=[], documents=[],
+                         recommended_candidate_id=None, accepted=False, human_approval_required=True)
+        elif stage == 'opportunities':
+            value = dict(outcome='skipped', reason=reason, answer=dict(opportunities=[]))
+        else:
+            value = dict(status='abstained', abstention_reason=reason)
     elif stage == 'contacts':
         if retained_revalidation:
             from .research_reuse import candidate
