@@ -70,7 +70,7 @@ def candidate(db, run_id, organization_id, campaign):
         raise ValueError('restricted_retained_source')
     claims = dict(claims, **{k: current[k] for k in ('city', 'state', 'zip_code') if current.get(k)})
     relation = preparation_name_relationship(claims.get('name'), dossier['organization_identity']['name'])
-    if replay['errors'] and (not claims.get('website') or relation['classification'] not in (
+    if replay['errors'] and (relation['classification'] not in (
             'normalized_equal', 'legal_suffix_variant', 'punctuation_variant')):
         return None, None, None, replay
     replay = dict(replay, outcome='name_verification_required' if replay['errors'] else 'passed')

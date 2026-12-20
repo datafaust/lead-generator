@@ -1,0 +1,8 @@
+{% if row.can_revalidate %}
+<section class="panel"><h2>Reuse retained research</h2>
+<p>Revalidate the original output with the current validator. A separate attempt preserves the original failure and cost. No new research request is made. Failed revalidation stops with its diagnostic. A structural pass does not verify identity or contacts.</p>
+<form method="post" action="{{ url_for('revalidate_prospect', review_id=row.prospect_review_id) }}">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="revision" value="{{ row.details.revision or 0 }}"><input type="hidden" name="expected_attempt" value="{{ row.revalidation_expected_attempt }}">
+<label><input type="checkbox" name="reuse_confirmed" value="yes" required> I authorize revalidation and, if eligible, source verification, contact qualification, opportunity analysis and draft preparation within the existing $0.50 attempt budget. Human review is still required; no sending.</label>
+<button>Revalidate retained output and prepare</button></form></section>
+{% endif %}

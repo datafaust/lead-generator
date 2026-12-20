@@ -790,8 +790,15 @@ def verify_research_run(db, run_id, *, directory='data/verification', documents=
                 report['name_corroboration']['provisional'] = True
             if not accepted:
                 report['status'] = 'identity_provisional' if plausible else 'identity_held'
-                if not plausible:
-                    report['supported_factual_subset']['facts'] = []
+                # Retain the supported subset for review; downstream association
+                # is separately gated by the canonical preparation pipeline.
+        if (qualified_preparation and not corroborate_name
+                and not any(r['target']['category'] == 'identity' and r['status'] == 'supported'
+                            for r in report['receipts'])):
+            report['status'] = 'identity_held'
+        if qualified_preparation and any(r['target']['category'] in ('identity', 'name_corroboration')
+                and r['status'] in ('contradicted', 'source_mismatch') for r in report['receipts']):
+            report['status'] = 'identity_conflicting'
     except (ValueError, KeyError, TypeError, RecursionError):
         report.update(status='failed', error='Invalid input or research run; no factual subset produced.')
         report['supported_factual_subset']['facts'] = []

@@ -93,7 +93,7 @@ def test_still_invalid_date_records_diagnostic_without_retry(production, monkeyp
     saved = packet(path, 2)[1]
     assert saved['revalidation']['outcome'] == 'failed'
     assert saved['revalidation']['errors'][0]['code'] == 'invalid_date'
-    assert not saved['failure']['systemic'] and saved['payload'] is None
+    assert not saved['failure']['systemic'] and saved['payload']['identity_status'] == 'unverified'
     assert b'invalid_date' in app.test_client().get('/reviews/2').data
     assert backend.research.call_count == 1 and not transport.posts
 
@@ -127,7 +127,8 @@ def test_retained_artifact_holds_never_dispatch(production, monkeypatch, problem
     assert result.status_code in (303, 409)
     if result.status_code == 303:
         saved = packet(path, 2)[1]
-        assert saved['revalidation']['outcome'] == 'failed' and saved['payload'] is None
+        assert saved['revalidation']['outcome'] == 'failed'
+        assert saved['payload'] is None if saved['failure']['systemic'] else saved['payload']['incomplete_stages']
     assert backend.research.call_count == 1 and not transport.posts
 
 
@@ -158,7 +159,10 @@ def test_current_holds_and_financial_stops(production, monkeypatch, hold):
             Path(str(path) + '.continuation-scope.json').write_text('{}')
     if hold == 'deferred': assert action(app, 1, 0, 'defer').status_code == 303
     result = reuse(app, revision=1 if hold == 'revision' else 0)
-    assert result.status_code == 409 or packet(path, 2)[1]['payload'] is None
+    if result.status_code != 409:
+        saved = packet(path, 2)[1]
+        assert saved['failure'] and not saved['stages']
+        assert saved['payload'] is None if saved['failure']['systemic'] else saved['payload']['identity_status'] == 'unverified'
     assert backend.research.call_count == 1 and not transport.posts
 
 
@@ -198,7 +202,8 @@ def test_name_revalidation_uses_existing_corroboration(production, monkeypatch, 
         import nonprofit_leadgen.research_identity as identity
         old.setattr(identity, 'preparation_name_candidate', lambda *a: (_ for _ in ()).throw(ValueError('historical stop')))
         assert start(app, ids[0]).status_code == 303
-    assert not packet(path)[1]['payload']
+    assert packet(path)[1]['payload']['identity_status'] == 'unverified'
+    assert packet(path)[1]['failure']['stage'] == 'research'
     before_posts = len(transport.posts)
     assert reuse(app).status_code == 303
     saved = packet(path, 2)[1]
@@ -207,11 +212,11 @@ def test_name_revalidation_uses_existing_corroboration(production, monkeypatch, 
         assert packet(path, 2)[0]['draft_id'] and saved['payload']
         assert saved['stages']['verification']['name_corroboration']['accepted']
     else:
-        assert saved['payload'] is None
+        assert saved['payload']['identity_status'] in ('held', 'unverified')
         if reported.startswith('Speedy'):
             assert len(transport.posts) == before_posts
         else:
-            assert saved['failure']['code'] == 'organization_name_requires_review'
+            assert saved['stages']['opportunities']['outcome'] == 'skipped'
     with closing(connect(path)) as db:
         assert db.execute('SELECT status FROM research_runs').fetchone()[0] == 'incomplete'
         assert not db.execute('SELECT 1 FROM contacts').fetchone()

@@ -240,7 +240,7 @@ def actionable(db, row):
     result = dict(row, payload=packet['payload'], revision=packet['revision'],
                   contact_id=packet['candidate_id'], contact_status=packet['contact_status'],
                   draft_status=packet['draft_status'], prospect_status=row['status'], events=packet['events'],
-                  identity_receipt=packet['stages'].get('verification') if packet['payload'].get('identity_status') == 'provisional' else None,
+                  identity_receipt=packet['stages'].get('verification') if packet['payload'].get('identity_status') in ('provisional', 'held', 'conflicting') else None,
                   identity_decision=packet.get('identity_decision'))
     try:
         preparation.guard(db, row, packet)
@@ -341,7 +341,7 @@ def decide_identity(db, row, packet, form):
     from .research import encoded
     from .verification import now
     if (int(form.get('revision', '-1')) != packet['revision']
-            or packet['payload'].get('identity_status') != 'provisional'):
+            or packet['payload'].get('identity_status') not in ('provisional', 'held', 'conflicting')):
         raise ValueError('identity_decision_not_applicable')
     preparation.guard(db, row, packet, require_identity=False)
     rationale, reviewer = form.get('note', '').strip(), form.get('reviewer', '').strip()
@@ -351,9 +351,9 @@ def decide_identity(db, row, packet, form):
     diagnostic = json.loads(run['diagnostics_json'])
     candidate, _, _ = validate_dossier(parse_original(diagnostic['output_text']), diagnostic['citations'])
     receipt = packet['stages']['verification']
-    urls = {e['url'] for e in candidate['evidence'] if e['source_type'] == 'first_party'}
+    urls = {e['url'] for e in candidate['evidence']}
     refs = [dict(document_id=d['document_id'], document_sha256=digest(d), excerpt_index=i,
-                 excerpt_sha256=sha256(text)) for d in receipt['sources'] if d['url'] in urls
+                 excerpt_sha256=sha256(text)) for d in receipt['sources'] if d['url'] in urls or d['requested_url'] in urls
             for i, text in enumerate(d['excerpts'])][:20]
     disposition = {'identity_confirm': 'approved', 'identity_reject': 'rejected', 'identity_defer': 'unresolved'}[form['action']]
     adjudication = dict(version=1, scope='identity_name_only', organization_id=row['organization_id'],
@@ -361,7 +361,8 @@ def decide_identity(db, row, packet, form):
         diagnostic_sha256=digest(diagnostic), reviewer=reviewer, reviewed_at=now(), rationale=rationale,
         disposition=disposition, context_confirmed=form.get('identity_context_confirmed') == 'yes',
         contradictions=[], source_refs=refs)
-    confirmed = adjudicated_name(run, diagnostic, candidate, adjudication, receipt['sources'], preparation=True)
+    confirmed = disposition == 'approved' and packet['payload']['identity_status'] != 'conflicting' and adjudicated_name(run, diagnostic, candidate, adjudication, receipt['sources'], preparation=True,
+        locality={k: val for k, val in preparation.research.prepare_input(db, row['organization_id']).items() if k in ('city', 'state', 'zip_code')})
     if disposition == 'approved' and not confirmed:
         raise ValueError('identity_confirmation_requires_acquired_name_and_context')
     decision = dict(adjudication=adjudication, receipt_sha256=digest(receipt), payload_sha256=packet['payload_sha256'])
