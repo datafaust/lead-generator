@@ -105,6 +105,8 @@ class OpenRouterVerifier:
             try:
                 body, retries = self.transport._request('POST', '/chat/completions', key, self.settings, payload)
                 metrics = normalize_usage(body)
+                if getattr(self, 'retain_completion', None):
+                    self.retain_completion(body)
                 metrics.update(retry_count=retries, wall_seconds=time.monotonic()-started,
                                input_sha256=v.checks.fingerprint(content), reservation=reservation,
                                requested_output_tokens=payload['max_tokens'])

@@ -1,0 +1,28 @@
+{% extends 'base.html' %}
+{% block title %}Hybrid research{% endblock %}
+{% block content %}
+<h1>Experimental hybrid V3.3 research</h1>
+<p>Source-reported research for outreach personalization. Identity claims and published contact candidates remain unverified. No contact or outreach approval is granted.</p>
+{% if start_error %}
+<p class="warning">Research could not start ({{ start_error }}). Reload the workspace and inspect current runs, operator holds and accounting. Unsettled charges require the existing recovery process; no automatic retry is performed.</p>
+<a href="{{ url_for('hybrid_workspace') }}">Return to hybrid research</a>
+{% else %}
+<form method="get"><label>Campaign <select name="campaign">{% for c in campaigns %}<option value="{{ c }}" {% if c==campaign %}selected{% endif %}>{{ c }}</option>{% endfor %}</select></label><button>Choose campaign</button></form>
+<form method="get"><input type="hidden" name="campaign" value="{{ campaign }}"><label>Prospect <select name="organization_id">{% for p in prospects %}<option value="{{ p.organization_id }}" {% if p.organization_id==oid %}selected{% endif %}>{{ p.name }} (#{{ p.organization_id }})</option>{% endfor %}</select></label><button>Inspect prospect</button></form>
+{% if oid %}
+<form method="post" action="{{ url_for('hybrid_start') }}">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="campaign" value="{{ campaign }}"><input type="hidden" name="organization_id" value="{{ oid }}"><input type="hidden" name="expected_run" value="{{ latest }}">
+<p>Up to 4 website pages and 4 external searches; no provider retries. $0.25 run allowance within the existing cumulative preparation budget ($0.50). Reservations are estimates, not provider hard caps. Execution runs in this request; reload to inspect status if the connection ends.</p>
+<label><input type="checkbox" name="authorize_paid" value="yes" required> I authorize this bounded paid research run.</label><button>{{ 'Explicitly rerun research' if runs else 'Run hybrid research' }}</button>
+</form>
+{% endif %}
+<h2>Hybrid research history</h2>
+<ul>{% for r in runs %}<li><a href="{{ url_for('hybrid_workspace', campaign=campaign, organization_id=oid, run_id=r.run_id) }}">Run {{ r.run_id }}</a> · {{ r.status }} · {{ r.started_at }}</li>{% else %}<li>No hybrid runs for this prospect.</li>{% endfor %}</ul>
+{% if research_run %}
+<p>Selected route: <strong>{{ research_run.metrics.research_route or 'Not selected before failure' }}</strong></p>
+{% include 'research_dossier.html' %}
+<details><summary>Per-call costs, tokens and execution timing</summary><pre>{{ research_run.metrics|tojson(indent=2) }}</pre></details>
+<h3>Retained execution artifacts</h3><ul>{% for name in artifacts %}<li><a href="{{ url_for('hybrid_artifact',run_id=research_run.run_id,name=name) }}">{{ name }}</a></li>{% endfor %}</ul>
+{% endif %}
+{% endif %}
+{% endblock %}

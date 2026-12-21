@@ -1,3 +1,17 @@
+## Experimental adaptive hybrid research — issue #66 (2026-12-21)
+
+Adds independent `/reviews2` execution and inspection for existing campaigns and
+prospects, adapting pinned V3.3 website assessment, 0/2/4-search routes, local
+evidence processing and structured dossier assembly. Reuses canonical research
+storage, private preparation artifacts, the production lock and append-only
+spending journals; direct Exa credentials use existing environment loading.
+Hybrid uncertainty remains visible and never grants verification/contact/outreach
+approval or implicit legacy reuse. No migration, paid evaluation or deployment.
+Validation: full offline suite 1,676 passed, 18 private-artifact skips and one
+existing pytest deprecation warning; focused hybrid regressions 19 passed. Lock,
+dependency and whitespace checks passed. Docker build/smoke checks require the
+unavailable local daemon socket. Owner pilot instructions and limits are in README.
+
 ## Experimental explicit research V5 — issue #64 (2026-12-21)
 
 V5 extends V3 with explicit, budget-aware search execution objectives, email-field

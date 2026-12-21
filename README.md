@@ -691,3 +691,64 @@ remain unknown. The original run SHA256 binds assessments to retained artifacts;
 a mismatched assessment is rejected. Scores are human judgments, never automatic
 verification or approval. No reference research or live quality evaluation is run
 by this command.
+
+
+### Experimental hybrid research (`/reviews2`, issue #66)
+
+The normal application now includes **Hybrid research** in navigation. Select an
+existing campaign and prospect at `/reviews2`, explicitly authorize the bounded
+paid run, and inspect its status, dossier, route, sources, limitations, published
+contact candidates, per-call costs/tokens/timing and retained execution artifacts.
+History links preserve previous runs; **Explicitly rerun research** creates a new
+run and rejects stale forms. Reload the workspace to inspect a running request.
+Execution uses the existing synchronous production request model and shared lock;
+there is no automatic retry or additional worker service.
+
+Configure `EXA_API_KEY` alongside the existing `OPENROUTER_API_KEY` in the normal
+production-managed environment/secret file. Both keys are checked before starting.
+No migration, manual data initialization or standalone POC directory is required.
+Hybrid analysis uses the existing no-tools OpenRouter `openai/gpt-5-mini` adapter,
+including its OpenAI routing/privacy policy and token reservations; legacy research
+model settings and `/reviews` preparation remain unchanged.
+
+The algorithm adapts the reference at pinned commit
+`eb68bdcb1258c5373a74dfb2ff7cf0fab5c07f43`: Exa Contents retrieves the official
+website and up to three linked subpages; a small sufficiency assessment selects
+zero external searches (`website_only`), two material-gap searches
+(`website_plus_targeted`), or four searches when the website/assessment is
+unavailable or invalid (`full_fallback`). Exact assessment quotes must appear in
+retrieved pages. Local V3.3 filtering, extraction, bounded passages, structured
+analysis and dossier assembly preserve source associations. Missing names,
+headcounts or other optional intelligence do not force escalation. Failed
+acquisition with a known settled response and no usable pages uses fallback;
+unknown charges or systemic failures stop execution, preserving available output.
+
+Runs use the existing `research_runs` dossier/evidence/metrics storage with prompt
+version `hybrid-research-3.3`, plus existing preparation reservation journals and
+private artifacts under `<database>.preparation/<attempt>/`. Each paid call reserves
+before dispatch and settles actual reported charges. Exa reserves $0.05 per call;
+the run allowance is $0.25 within the existing $0.50 cumulative preparation budget,
+including historical spending. These are local dispatch controls, not hard caps on
+an in-flight provider request. Budget exhaustion, unsettled reservations, unknown
+charges, duplicates, overruns and changed accounting artifacts retain financial
+holds. The application never resets history or increases spending ceilings.
+Interrupted work remains visibly running/failed and must be investigated before
+further paid work; there is no automatic recovery or inferred charge settlement.
+
+Dossiers are structurally validated; identity uncertainty and non-blocking quality
+warnings remain visible with completed research. Identity/contact claims are
+**unverified**. Hybrid runs are excluded from legacy history/reuse and cannot be
+used as retained legacy preparation inputs. No legacy review, preferred dossier,
+canonical contact, qualification or outreach approval is updated.
+
+After review and normal deployment, the owner can pilot approximately 10–20
+prospects, subject to the existing remaining allowance. Inspect each route, source
+passage, personalization usefulness, contact publication, failure outcome and
+actual cost/time before explicitly choosing another run. Existing accounting holds
+must be resolved with independently established billing; do not delete journals or
+restart allowances to continue the pilot. No live paid evaluation was performed
+during implementation; offline tests use synthetic records and mocked providers.
+Direct Exa calls send only bounded public identity/search data to `api.exa.ai`;
+bounded public excerpts go through the existing OpenRouter transport. The app does
+not directly crawl returned URLs. Provider acquisition is not independent source
+verification and does not establish factual accuracy or outreach permission.

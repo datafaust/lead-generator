@@ -9,7 +9,7 @@ from dotenv import dotenv_values
 # This repository uses src-layout/editable installs. Wheels have no checkout .env.
 _PACKAGE_DIR = Path(__file__).resolve().parent
 PROJECT_ENV = _PACKAGE_DIR.parents[1] / '.env' if _PACKAGE_DIR.parent.name == 'src' else None
-ENV_KEYS = ('OPENROUTER_API_KEY', 'OPENROUTER_MODEL', 'OPENROUTER_PROVIDER',
+ENV_KEYS = ('EXA_API_KEY', 'OPENROUTER_API_KEY', 'OPENROUTER_MODEL', 'OPENROUTER_PROVIDER',
             'OPENROUTER_SEARCH_ENGINE', 'OPENROUTER_FETCH_ENGINE', 'OLLAMA_MODEL',
             'LEAD_GENERATOR_DB', 'LEAD_GENERATOR_ALLOWED_HOSTS', 'LEAD_GENERATOR_PREPARATION_MODE',
             'LEAD_GENERATOR_OLLAMA_ENABLED', 'LEAD_GENERATOR_REVIEW_DIRECTORY')

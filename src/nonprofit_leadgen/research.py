@@ -131,7 +131,8 @@ def _gate(db, organization_id, campaign, result, settings=None, public_input=Non
 
 
 def history(db, organization_id=None):
-    where, params = (' WHERE organization_id=?', (organization_id,)) if organization_id else ('', ())
+    # Experimental hybrid artifacts never become implicit legacy preparation inputs.
+    where, params = (" WHERE prompt_version != 'hybrid-research-3.3' AND organization_id=?", (organization_id,)) if organization_id else (" WHERE prompt_version != 'hybrid-research-3.3'", ())
     return [dict(r) for r in db.execute('SELECT * FROM research_runs' + where + ' ORDER BY run_id DESC', params)]
 
 
