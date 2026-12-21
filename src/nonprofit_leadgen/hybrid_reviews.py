@@ -6,6 +6,7 @@ from pathlib import Path
 from flask import abort, render_template, request, redirect, url_for, Response
 
 from . import hybrid_research as hybrid
+from .config import hybrid_batch_budget
 from .research import encoded
 from .research_schema import SECTIONS, safe_url
 from .research_identity import digest
@@ -16,6 +17,10 @@ from .verification import load_json
 def register(app):
     @app.get('/reviews2')
     def hybrid_workspace():
+        try:
+            budget = hybrid_batch_budget()
+        except ValueError as exc:
+            return render_template('hybrid_reviews.html', start_error=hybrid.failure_code(exc)), 409
         campaign = request.args.get('campaign', 'business_paid')
         oid = request.args.get('organization_id')
         selected = request.args.get('run_id', type=int)
@@ -44,6 +49,7 @@ def register(app):
             prospects=prospects, oid=oid, runs=runs, research_run=run, research_runs=[run] if run else [],
             research_sections=SECTIONS, safe_research_url=safe_url, artifacts=artifacts,
             hybrid_workspace=True, csrf_token=app.config['DRAFT_CSRF_TOKEN'],
+            hybrid_batch_budget=f'{budget:.2f}' if budget == round(budget, 2) else str(budget),
             latest=runs[0]['run_id'] if runs else 0)
 
     @app.post('/reviews2/research')

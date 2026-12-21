@@ -119,3 +119,22 @@ def test_no_checkout_path_is_a_noop(env_file,monkeypatch):
     monkeypatch.setattr(config,'PROJECT_ENV',None)
     config.load_project_env()
     assert 'OPENROUTER_API_KEY' not in os.environ
+
+
+def test_hybrid_budget_loads_with_environment_precedence(env_file, monkeypatch):
+    env_file.write_text('LEAD_GENERATOR_HYBRID_BATCH_BUDGET=1.25\n')
+    config.load_project_env()
+    assert config.hybrid_batch_budget() == 1.25
+    monkeypatch.setenv('LEAD_GENERATOR_HYBRID_BATCH_BUDGET', '2.50')
+    config.load_project_env()
+    assert config.hybrid_batch_budget() == 2.50
+
+
+def test_hybrid_budget_default_and_legacy_settings(monkeypatch):
+    from nonprofit_leadgen import preparation
+    monkeypatch.delenv('LEAD_GENERATOR_HYBRID_BATCH_BUDGET', raising=False)
+    assert config.hybrid_batch_budget() == .50
+    monkeypatch.setenv('LEAD_GENERATOR_HYBRID_BATCH_BUDGET', '5')
+    assert config.hybrid_batch_budget() == 5
+    assert preparation.settings().batch_budget == .50
+    assert preparation.settings().request_budget == .25

@@ -12,7 +12,7 @@
 {% if oid %}
 <form method="post" action="{{ url_for('hybrid_start') }}">
 <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="campaign" value="{{ campaign }}"><input type="hidden" name="organization_id" value="{{ oid }}"><input type="hidden" name="expected_run" value="{{ latest }}">
-<p>Up to 4 website pages and 4 external searches; no provider retries. $0.25 run allowance within the existing cumulative preparation budget ($0.50). Reservations are estimates, not provider hard caps. Execution runs in this request; reload to inspect status if the connection ends.</p>
+<p>Up to 4 website pages and 4 external searches; no provider retries. $0.25 run allowance within the cumulative hybrid spending ceiling (${{ hybrid_batch_budget }}). Reservations are estimates, not provider hard caps. Execution runs in this request; reload to inspect status if the connection ends.</p>
 <label><input type="checkbox" name="authorize_paid" value="yes" required> I authorize this bounded paid research run.</label><button>{{ 'Explicitly rerun research' if runs else 'Run hybrid research' }}</button>
 </form>
 {% endif %}

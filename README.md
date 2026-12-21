@@ -727,9 +727,16 @@ Runs use the existing `research_runs` dossier/evidence/metrics storage with prom
 version `hybrid-research-3.3`, plus existing preparation reservation journals and
 private artifacts under `<database>.preparation/<attempt>/`. Each paid call reserves
 before dispatch and settles actual reported charges. Exa reserves $0.05 per call;
-the run allowance is $0.25 within the existing $0.50 cumulative preparation budget,
-including historical spending. These are local dispatch controls, not hard caps on
-an in-flight provider request. Budget exhaustion, unsettled reservations, unknown
+the run allowance stays $0.25. Set `LEAD_GENERATOR_HYBRID_BATCH_BUDGET` in the
+normal production-managed environment file to authorize an absolute cumulative
+hybrid spending ceiling in USD (default $0.50 when unset). The value must be finite
+and positive; empty, zero, negative or invalid values block execution. This is not
+a fresh allowance: all historical spending reconciled through the shared ledger
+counts toward the ceiling. `/reviews2` displays the effective ceiling; each new
+run records it in its accounting declaration. Existing declarations and journals
+remain unchanged and reconcile against their recorded authorization context.
+Legacy preparation budgets remain unchanged. These are local dispatch controls,
+not hard caps on an in-flight provider request. Budget exhaustion, unsettled reservations, unknown
 charges, duplicates, overruns and changed accounting artifacts retain financial
 holds. The application never resets history or increases spending ceilings.
 Interrupted work remains visibly running/failed and must be investigated before
@@ -742,8 +749,8 @@ used as retained legacy preparation inputs. No legacy review, preferred dossier,
 canonical contact, qualification or outreach approval is updated.
 
 After review and normal deployment, the owner can pilot approximately 10–20
-prospects, subject to the existing remaining allowance. Inspect each route, source
-passage, personalization usefulness, contact publication, failure outcome and
+prospects, subject to the configured ceiling less reconciled historical spending.
+Inspect each route, source passage, personalization usefulness, contact publication, failure outcome and
 actual cost/time before explicitly choosing another run. Existing accounting holds
 must be resolved with independently established billing; do not delete journals or
 restart allowances to continue the pilot. No live paid evaluation was performed
