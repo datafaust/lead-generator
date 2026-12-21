@@ -4,5 +4,5 @@
 <form method="post" action="{{ url_for('revalidate_prospect', review_id=row.prospect_review_id) }}">
 <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="revision" value="{{ row.details.revision or 0 }}"><input type="hidden" name="expected_attempt" value="{{ row.revalidation_expected_attempt }}">
 <label><input type="checkbox" name="reuse_confirmed" value="yes" required> I authorize revalidation and, if eligible, source verification, contact qualification, opportunity analysis and draft preparation within the existing $0.50 attempt budget. Human review is still required; no sending.</label>
-<button>Revalidate retained output and prepare</button></form></section>
+<label>Preparation mode <select name="mode"><option value="">Configured default</option><option value="strict">Strict verification</option><option value="research-only">Research only — unverified</option></select></label> <label><input type="checkbox" name="exploratory" value="yes"> Optional exploratory opportunities (research only; within existing budget)</label><button>Revalidate retained output and prepare</button></form></section>
 {% endif %}
