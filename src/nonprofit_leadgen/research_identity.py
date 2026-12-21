@@ -146,11 +146,14 @@ def name_corroboration_target(run_id, dossier, claims):
                'requires contradicted. Missing association evidence requires insufficient_evidence.'))
 
 
+STREET = re.compile(r'(?<![\w-])\d+(?:-\d+)?[A-Za-z]?[ \t]+(?:[A-Za-z0-9]+[ \t]+){1,6}?'
+                    r'(?:Street|St|Avenue|Ave|Av|Road|Rd|Boulevard|Blvd|Drive|Dr|Lane|Ln|Way|Court|Ct)\b', re.I)
+
+
 def street_addresses(text):
     from .verification_checks import normalized
     addresses = set()
-    for street in re.findall(r'(?<![\w-])\d+(?:-\d+)?[A-Za-z]?\s+(?:[A-Za-z0-9]+[ \t]+){1,6}'
-                             r'(?:Street|St|Avenue|Ave|Av|Road|Rd|Boulevard|Blvd|Drive|Dr|Lane|Ln|Way|Court|Ct)\b', text, re.I):
+    for street in STREET.findall(text):
         address = normalized(street).rstrip('.')
         for long, short in (('street', 'st'), ('avenue', 'ave'), ('av', 'ave'), ('road', 'rd'),
                             ('boulevard', 'blvd'), ('drive', 'dr'), ('lane', 'ln'), ('court', 'ct')):
@@ -159,10 +162,16 @@ def street_addresses(text):
     return addresses
 
 
+def office_sections(text):
+    """Keep a street and its following locality/contact fields together."""
+    starts = [m.start() for m in STREET.finditer(text)]
+    return [text[start:end] for start, end in zip(starts, starts[1:] + [len(text)])]
+
+
 def prospect_identity_indices(doc, names, website):
     """Select named passages and associated address/contact runs, never page text.
 
-    First-party footer names can anchor the preceding contact section. This is
+    First-party footer names can anchor distant contact sections. This is
     publication association only: it does not establish ownership of the domain.
     Publisher listings still require a preceding prospect heading.
     """
@@ -181,11 +190,11 @@ def prospect_identity_indices(doc, names, website):
         return (not named(block) and any(re.search(r'\b' + re.escape(publisher)
             + r'\s+(?:customer service|corporate|headquarters|support)\b', block, re.I)
             for publisher in publisher_names))
-    field = re.compile(r'\b(?:address|phone|telephone|tel|fax|website|suite|unit|apt)\b|'
+    field = re.compile(r'\b(?:address|phone|telephone|tel|fax|website|suite|ste|unit|apt)\b|'
                        r'\d{5}|https?://|\d[\d ().+-]{7,}\d', re.I)
     for i, block in enumerate(blocks):
         if (street_addresses(block) and not publisher_content(block)
-                and any((0 <= i - anchor <= 20 or first_party and 0 <= anchor - i <= 20)
+                and any((0 <= i - anchor <= 20 or first_party)
                         and not any(publisher_content(b) for b in blocks[min(i, anchor):max(i, anchor)])
                         for anchor in anchors)):
             selected.add(i)
@@ -209,11 +218,11 @@ def identity_phones(text):
     return {re.sub(r'\D', '', p)[-10:] for p in re.findall(PHONE, text)}
 
 
-def name_corroboration_supported(row, target, documents, *, provisional=False, supporting_rows=(), failure_reasons=None):
+def name_corroboration_supported(row, target, documents, *, provisional=False, human_confirmed=False, supporting_rows=(), failure_reasons=None):
     """Acquired publication gates remain independent of the semantic judgment.
 
-    Provisional preparation uses all acquired relevant blocks for a plausible
-    association, without upgrading the semantic result or resolving identity.
+    Provisional preparation still requires independent publication. Only explicit
+    human adjudication may use first-party name, website and office association.
     """
     def reject(reason):
         if failure_reasons is not None:
@@ -241,6 +250,10 @@ def name_corroboration_supported(row, target, documents, *, provisional=False, s
     # Only original identity/location claims and their own bound citations qualify.
     for support in supporting_rows:
         t = support['target']
+        if t['category'] == 'name_corroboration' and (support['status'] in ('contradicted', 'source_mismatch')
+                or support['status'] == 'invalid_verification_output' and support.get('semantic_assessment') == 'attempted'
+                and support.get('diagnostic', {}).get('code') != 'preparation_budget_exhausted'):
+            return reject('An identity claim conflicts with the prospect or is invalid.')
         if not (t['category'] == 'identity' or t['claim_path'].startswith('locations[')):
             continue
         if support['status'] in ('contradicted', 'source_mismatch'):
@@ -267,8 +280,8 @@ def name_corroboration_supported(row, target, documents, *, provisional=False, s
         return all(contains(text, locality[k], k == 'zip_code')
                    for k in ('state', 'zip_code') if locality.get(k))
     # Queens neighborhood names may replace the borough in postal addresses.
-    # Require the imported Queens ZIP, explicit NY publication and independently
-    # repeated street address before using that compatibility, never a city-only alias.
+    # Require the imported Queens ZIP and explicit NY publication. Automatic
+    # corroboration also requires independently repeated street/locality evidence.
     queens_addresses = {}
     def published_city(text):
         return set(re.findall(r'([a-z]+(?:[ \t]+[a-z]+){0,3}),\s*ny\s+'
@@ -281,7 +294,7 @@ def name_corroboration_supported(row, target, documents, *, provisional=False, s
             for address in street_addresses(text):
                 for city in published_city(text):
                     queens_addresses.setdefault((address.replace('-', '', 1), city), set()).add(urlsplit(doc['url']).hostname)
-    corroborated = {a for a, hosts in queens_addresses.items() if len(hosts) >= 2}
+    corroborated = {a for a, hosts in queens_addresses.items() if len(hosts) >= 2 or human_confirmed and host in hosts}
     def matches_locality(text):
         return matches_fields(text) and (not locality.get('city') or contains(text, locality['city'])
             or any(address.replace('-', '', 1) == other.replace('-', '', 1)
@@ -305,6 +318,30 @@ def name_corroboration_supported(row, target, documents, *, provisional=False, s
                     addresses.remove(address)
                     addresses.add(equivalents[0])
         return addresses
+    # An additional office is not a contradictory assertion about the imported
+    # office. Exclude it only when first-party publication establishes both offices
+    # and its own explicit locality differs. Unlocated extra addresses stay blocked.
+    first_party_offices = [section for d in relevant
+        if (urlsplit(d['url']).hostname or '').removeprefix('www.') == host
+        for section in office_sections('\n'.join(relevant_blocks[d['document_id']]))]
+    has_local_office = any(matches_locality(s) for s in first_party_offices)
+    local_addresses = set().union(*(street_addresses(s) for s in first_party_offices if matches_locality(s)))
+    def office_text(text):
+        sections = office_sections(text)
+        if not sections:
+            return text
+        prefix = text[:STREET.search(text).start()]
+        kept = []
+        for section in sections:
+            other_postal = re.search(r'\b(?:[A-Z]{2}|New York)\s+\d{5}(?:-\d{4})?\b', section, re.I)
+            if (has_local_office and other_postal and not matches_fields(section)
+                    and not street_addresses(section) & local_addresses
+                    and any(street_addresses(section) == street_addresses(s)
+                            and other_postal.group().casefold() in s.casefold()
+                            for s in first_party_offices)):
+                continue
+            kept.append(section)
+        return prefix + '\n'.join(kept)
     reported = name_text(target['original_claim']['reported'])
     base = re.sub(r' (inc|incorporated|llc|pllc)$', '', reported)
     legal_forms = set()
@@ -313,10 +350,11 @@ def name_corroboration_supported(row, target, documents, *, provisional=False, s
             legal_forms.add('inc' if suffix == 'incorporated' else suffix)
     if len(legal_forms) > 1:
         return reject('Conflicting prospect legal forms were published.')
-    if any(re.search(r'\b(branch|parent|subsidiary|separate business)\b', x, re.I)
+    if any(re.search(r'\b(parent|subsidiary|separate business)\b|\bbranch (?:of|identity)\b', x, re.I)
                            for blocks in relevant_blocks.values() for x in blocks):
         return reject('Prospect branch or parent identity is ambiguous.')
     first, third, independent, observed, units, websites = [], [], [], [], set(), set()
+    human_first = False
     missing_locality = []
     for doc in relevant:
         document_id = doc['document_id']
@@ -332,6 +370,12 @@ def name_corroboration_supported(row, target, documents, *, provisional=False, s
         # A source must actually name this organization, not merely share a domain.
         if not named(text):
             continue
+        websites.update((urlsplit(u.rstrip('.,')).hostname or '').removeprefix('www.')
+                        for u in re.findall(r'\bwebsite:\s*(https?://[^\s]+)', text, re.I))
+        if len(websites) > 1 or host and any(site != host for site in websites):
+            return reject(f'{document_id}: Conflicting prospect website domains were published.')
+        text = office_text(text)
+        blocks = office_sections(text) or [text]
         published_zips = set(re.findall(
             r'\b(?:[A-Z]{2}|New York|ZIP(?: code)?\s*:?)\s+(\d{5}(?:-\d{4})?)\b', text, re.I))
         published_zips.update(b.strip() for b in blocks if re.fullmatch(r'\d{5}(?:-\d{4})?', b.strip()))
@@ -340,10 +384,6 @@ def name_corroboration_supported(row, target, documents, *, provisional=False, s
         published_states = re.findall(r'\b([A-Z]{2}|New York)\s+\d{5}(?:-\d{4})?\b', text, re.I)
         if locality.get('state') and any(local_text(state) != local_text(locality['state']) for state in published_states):
             return reject(f'{document_id}: Prospect address conflicts with imported locality.')
-        websites.update((urlsplit(u.rstrip('.,')).hostname or '').removeprefix('www.')
-                        for u in re.findall(r'\bwebsite:\s*(https?://[^\s]+)', text, re.I))
-        if len(websites) > 1 or host and any(site != host for site in websites):
-            return reject(f'{document_id}: Conflicting prospect website domains were published.')
         phones = identity_phones(text)
         # Full address meaning and contradictions are checked semantically; require
         # an acquired street address as well as telephone before considering support.
@@ -361,6 +401,8 @@ def name_corroboration_supported(row, target, documents, *, provisional=False, s
         professional = re.search(r'\b(?:appointed|authorized|independent(?: insurance)?) (?:agent|agency)\b|'
                                  r'\b(?:member of|licensed (?:agency|broker|professional)|registered with|agent representing)\b', '\n'.join(doc['excerpts']), re.I)
         full_locality = matches_locality(text)
+        if host and source_host == host and full_locality and addresses and named('\n'.join(relevant_blocks[document_id])):
+            human_first = True
         if addresses and locality and not full_locality:
             missing_locality.append(document_id)
         if (provisional and professional and full_locality and addresses
@@ -368,8 +410,8 @@ def name_corroboration_supported(row, target, documents, *, provisional=False, s
                     not source_host.endswith('.' + host) and not host.endswith('.' + source_host))):
             independent.append((source_host, phones, addresses, name_text(text)))
         if not provisional:
-            cited = '\n'.join(c['quote'] for c in row['citations'] if c['document_id'] == document_id
-                              and c['quote'] in blocks)
+            cited = office_text('\n'.join(c['quote'] for c in row['citations'] if c['document_id'] == document_id
+                              and c['quote'] in relevant_blocks[document_id]))
             item = (identity_phones(cited), addresses_in(cited))
             text = cited
         if host and urlsplit(doc['url']).hostname.removeprefix('www.') == host:
@@ -394,6 +436,8 @@ def name_corroboration_supported(row, target, documents, *, provisional=False, s
         return reject('Conflicting prospect telephone numbers; review the agency contact blocks.')
     if missing_locality:
         return reject('Prospect locality evidence is missing or could not be corroborated.')
+    if human_confirmed and human_first:
+        return True
     if any(re.search(r'\b(?:powered by|data (?:provided|supplied) by|syndicated|copied from)\b',
                      x, re.I) for d in relevant for x in d['excerpts']):
         return reject('Publisher provenance indicates copied or syndicated evidence; acquire independent accounts.')
@@ -502,7 +546,7 @@ def adjudicated_name(row, diagnostic, candidate, adjudication, sources, *, prepa
     classify = preparation_name_relationship if preparation else classify_names
     relationship = classify(diagnostic.get('identity_claims', {}).get('name'), candidate['organization_identity']['name'])
     # Historical replay requires an acquired first-party name. Preparation also
-    # revalidates independent publication gates; annotations alone never qualify.
+    # revalidates first-party association and contradictions; annotations alone never qualify.
     from .verification_checks import normalized
     named = any(' ' + normalized(candidate['organization_identity']['name']) + ' ' in
                 ' ' + normalized(block) + ' ' for block in acquired_blocks)
@@ -510,7 +554,7 @@ def adjudicated_name(row, diagnostic, candidate, adjudication, sources, *, prepa
         claims = dict(diagnostic['identity_claims'], **(locality or {}))
         target = name_corroboration_target(row['run_id'], candidate, claims)
         named = name_corroboration_supported(dict(status='partially_supported'),
-            target, sources, provisional=True, supporting_rows=supporting_rows, failure_reasons=failure_reasons)
+            target, sources, provisional=True, human_confirmed=True, supporting_rows=supporting_rows, failure_reasons=failure_reasons)
     return (named and a['disposition'] == 'approved' and a['context_confirmed'] and not a['contradictions']
             and relationship['classification'] in (('normalized_equal', 'legal_suffix_variant', 'punctuation_variant')
                                                   if preparation else ('normalized_equal', 'legal_suffix_variant')))

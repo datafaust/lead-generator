@@ -73,9 +73,9 @@ research started/completed within the last 365 days (also checking a declared
 research-as-of date). Missing or incompatible historical artifacts fail closed.
 
 A passing structural validator does not establish factual identity or contact
-suitability. Narrow name variations still require the existing complete first-party
-and external-listing corroboration; conflicting or material identity differences
-remain blocked. The qualified preparation path below also applies to eligible
+suitability. Automatic name corroboration still requires independent publication;
+explicit human association may use the first-party evidence described below.
+Conflicting or material identity differences remain blocked. The qualified preparation path below also applies to eligible
 retained output. Eligible derived output enters the existing source verification,
 contact qualification, opportunity and draft stages. Freshness and source-support
 checks, current eligibility/suppression/identity/campaign restrictions, serial locks,
@@ -102,6 +102,19 @@ passages and nearby address/contact fields, excluding publisher contact sections
 ambiguous or conflicting prospect attributes retain their holds. Rejected eligibility
 records specific reasons in the name-corroboration verification receipt.
 
+Human confirmation can also establish organizational association from acquired
+first-party name, matching website and full local office evidence, without claiming
+independent corroboration. Queens postal neighborhoods are compatible with an
+imported Queens locality only with matching NY and Queens ZIP evidence. Named
+first-party contact sections can be associated with a distant footer name; directory
+and professional listings still require a nearby preceding prospect heading.
+Comparisons keep each street's following ZIP, suite and phone together. A separately
+published office in a different locality does not contradict the imported office;
+unlocated extra addresses and conflicting details for that office remain blocked.
+The review displays current, bounded human eligibility reasons even for older
+receipts. Stale, restricted, incomplete, changed or fingerprint-mismatched evidence
+does not qualify. No organization-specific exceptions are used.
+
 Held or conflicting identities now reach the same consolidated review with supported
 findings preserved, while contacts, opportunities and drafting are explicitly skipped.
 An exact imported name alone does not establish identity. Settled incomplete attempts
@@ -126,7 +139,7 @@ facts or a suitable general inquiry channel can still produce abstention.
 
 Enter a reviewer name and rationale to **Confirm organization match**, **Reject
 organization match**, or **Defer identity decision**. Confirmation also requires
-the explicit context/contradictions checkbox and acquired corroboration through
+the explicit context/contradictions checkbox and acquired evidence through
 one of the eligible source paths. Held identities offer the same controls, but
 confirmation cannot override conflicting evidence or missing corroboration. Decisions persist in the existing review JSON
 and event history, bound to the original input/output/diagnostic, source snapshots,

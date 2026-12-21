@@ -14,6 +14,8 @@
 {% if canonical and row.identity_receipt %}
 <h2>Organization identity · {{ row.payload.identity_status }} preparation</h2>
 <p>The organization association remains unresolved until human confirmation. Contacts are candidates and any draft is provisional. No acceptance or outreach approval while identity is unresolved or rejected.</p>
+<p>Human confirmation records organizational association; it does not establish independent verification or website ownership.</p>
+{% if row.identity_eligibility_reasons %}<p>Human confirmation eligibility:</p><ul>{% for reason in row.identity_eligibility_reasons %}<li>{{ reason }}</li>{% endfor %}</ul>{% endif %}
 {% if row.identity_decision %}<p>Latest identity decision: {{ row.identity_decision.adjudication.disposition }} · {{ row.identity_decision.adjudication.reviewer }}</p><p>{{ row.identity_decision.adjudication.rationale }}</p>{% endif %}
 <details open><summary>Identity relationship, supporting and conflicting evidence, and verification gaps</summary>
 {% if row.identity_receipt.input_binding %}{{ values(row.identity_receipt.input_binding) }}{% endif %}

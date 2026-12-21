@@ -295,6 +295,22 @@ def actionable(db, row):
         result['hold'] = None
     except (ValueError, OSError, KeyError, TypeError):
         result['hold'] = 'Current evidence, eligibility or accounting hold; approval and copying unavailable.'
+    if result['identity_receipt']:
+        result['identity_eligibility_reasons'] = []
+        try:
+            # Recompute eligibility from intact retained evidence, including old
+            # receipts whose generic rejection predates the current validator.
+            preparation.guard(db, row, packet, require_identity=False)
+            from .research_identity import name_corroboration_supported
+            from .verification import validate_documents
+            receipt = result['identity_receipt']
+            name = next(r for r in receipt['receipts'] if r['target']['category'] == 'name_corroboration')
+            reasons = []
+            name_corroboration_supported(dict(status='partially_supported'), name['target'], validate_documents(receipt['sources']),
+                provisional=True, human_confirmed=True, supporting_rows=receipt['receipts'], failure_reasons=reasons)
+            result['identity_eligibility_reasons'] = [r.split(': ', 1)[-1][:300] for r in reasons[:8]]
+        except (ValueError, OSError, KeyError, TypeError, StopIteration):
+            result['identity_eligibility_reasons'] = ['Current evidence or eligibility could not be validated. Inspect retained sources and current holds.']
     if row['status'] == 'approved' and not approval_matches(row, packet):
         result.update(draft_status='pending-review', prospect_status='pending-review')
     return result
