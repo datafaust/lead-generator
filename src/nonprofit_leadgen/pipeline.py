@@ -157,7 +157,7 @@ def execute(directory, campaign, settings, *, limit=10, organization_ids=None,
     if not known_cost(completion_budget) or not 0 < completion_budget <= .25 or type(acquire) is not bool:
         raise ValueError('invalid pipeline completion budget or acquisition setting')
     documents = v.validate_documents(list(documents))
-    if settings.prompt_version == 'organization-research-3' and not settings.research_as_of:
+    if settings.prompt_version in ('organization-research-3', 'organization-research-4') and not settings.research_as_of:
         raise ValueError('pipeline requires a pinned research_as_of date')
     if batch_size is not None and (type(batch_size) is not int or not 1 <= batch_size <= 30):
         raise ValueError('pipeline batch size must be 1–30')

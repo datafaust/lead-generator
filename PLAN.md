@@ -1,3 +1,16 @@
+## Experimental directed research V4 — issue #62 (2026-12-21)
+
+Explicit CLI/settings selection adds identity, leadership/contact and external
+operational/technology research passes within the existing single request, selective
+fetch allocation and structured contact reconciliation. Trusted dates and configuration
+fingerprints include V4; V2/V3 text, historical artifacts, schema 1, production defaults
+and existing safeguards remain intact. Offline validation checks implementation and
+compatibility; live effectiveness awaits the owner's paired V3/V4 benchmarks after
+independent review, approval and deployment. Validation: 1,635 offline tests passed,
+18 private-artifact skips; lock, dependency and whitespace checks passed. Docker
+validation was unavailable locally (no daemon socket). No paid calls or production
+changes. See README research prompt instructions.
+
 ## Research-only preparation and quality comparison — issue #60 (2026-12-21)
 
 Normal preparation now offers strict and explicitly unverified research-only modes.

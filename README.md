@@ -219,6 +219,24 @@ callers may supply a validated `research_as_of` ISO date for replay. No new envi
 variables, data destinations, schema fields or provider settings are introduced.
 See [the controlled comparison](docs/M3.1b.2.md). Research artifacts remain local.
 
+Experimental V4 is explicitly selectable with
+`research --prompt-version organization-research-4` using the same model, campaign
+and budget options. Its directed passes cover identity, leadership/contact discovery,
+then external operational and technology intelligence, with selective fetch allocation
+and final reconciliation of published emails into `professional_contacts`. These are
+objectives within the existing single request, not additional application stages.
+V4 uses the same validated trusted UTC date, configuration serialization/fingerprinting,
+schema version 1, privacy/routing controls and research-only retention/reuse paths.
+V2 and V3 text and historical configurations remain unchanged; CLI defaults to V2
+and normal preparation retains its existing V3 default. No automatic contact acceptance
+or outreach is introduced.
+
+Offline instruction and integration checks do not establish live research quality.
+After review, approval and deployment, the owner should compare paired V3/V4 runs
+with identical retrieval/model/budget settings as described in issue #62, assessing
+contact completeness/accuracy and operational intelligence separately from cost and
+tool counts. No live paid research is part of automated validation.
+
 Reasoning is an explicit CLI option: `research --reasoning-effort medium` (also
 `none`, `low`, `high`, `xhigh`, subject to the selected endpoint). Omit it to keep
 the exact existing provider request and configuration fingerprint. Explicit choices

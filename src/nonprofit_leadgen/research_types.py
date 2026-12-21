@@ -36,7 +36,7 @@ class ResearchSettings:
         from .research_prompts import research_prompt
         if self.reasoning_effort is not None and self.reasoning_effort not in ('none', 'low', 'medium', 'high', 'xhigh'):
             raise ValueError('unsupported reasoning effort')
-        if self.prompt_version != 'organization-research-3' or self.research_as_of is not None:
+        if self.prompt_version not in ('organization-research-3', 'organization-research-4') or self.research_as_of is not None:
             research_prompt(self.prompt_version, self.research_as_of)
         if self.backend != 'openrouter':
             raise ValueError('unsupported research backend')

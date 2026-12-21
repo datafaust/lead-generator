@@ -1,6 +1,7 @@
 """Offline normal-app research-only preparation and immutable quality comparison."""
 import json
 from contextlib import closing
+from dataclasses import replace
 
 import pytest
 
@@ -16,8 +17,11 @@ def start(app, oid, latest=0, **extra):
         campaign='business_paid', expected_attempt=latest, mode='research-only', **extra))
 
 
-def test_research_only_normal_path_reuse_export_and_approval_denial(production, monkeypatch):
+@pytest.mark.parametrize('version', ['organization-research-2', 'organization-research-3', 'organization-research-4'])
+def test_research_only_normal_path_reuse_export_and_approval_denial(production, monkeypatch, version):
     app, path, ids, backend, transport = production
+    deps = app.config['PREPARATION_DEPENDENCIES']
+    deps['research_settings'] = replace(deps['research_settings'], prompt_version=version)
     def forbidden(*a, **k):
         pytest.fail('downstream acquisition or verification dispatched')
     monkeypatch.setattr(p.pipeline, 'stage_result', forbidden)
@@ -48,6 +52,7 @@ def test_research_only_normal_path_reuse_export_and_approval_denial(production, 
     exported = client.get(f'/research/{row["research_run_id"]}/export/json').json
     assert exported['status'] == 'source_reported_unverified'
     assert exported['provenance']['model'] == before['model']
+    assert before['prompt_version'] == version
     assert exported['provenance']['source_references']
     monkeypatch.setenv('OPENROUTER_API_KEY', 'synthetic-preparation-key')
     assert start(app, ids[0], 1).status_code == 303
