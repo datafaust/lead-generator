@@ -10,6 +10,7 @@ from .synthetic_reviews import VERSION, WARNING
 STATES = ('pending-review', 'approved', 'rejected', 'deferred')
 
 START_FAILURES = {
+    'invalid_preparation_mode': 'Select strict or research-only preparation. Exploratory opportunities require research-only mode.',
     'missing_or_invalid_openrouter_key': 'Ask the operator to check OPENROUTER_API_KEY in the application environment; never share the key.',
     'invalid_preparation_settings': 'Ask the operator to check the configured research model, provider and search/fetch settings.',
     'invalid_production_budget': 'Preparation requires no retries, at most $0.25 per research request and $0.50 total.',
@@ -198,6 +199,23 @@ def register(app):
             csrf_token=app.config['DRAFT_CSRF_TOKEN'], partial_review=(not row['synthetic'] and row['details'].get('generator') == 'production-preparation-1'))
 
 
+    @app.get('/research/<int:run_id>/export/<format>')
+    def export_research(run_id, format):
+        from .research_quality import export_run, text_export, benchmark_template
+        if format not in ('json', 'txt', 'benchmark'):
+            abort(404)
+        try:
+            with closing(read_only(app.config['LEAD_DB_PATH'])) as db:
+                artifact = export_run(db, run_id)
+        except (ValueError, TypeError, KeyError):
+            abort(409, 'Research export unavailable; inspect original diagnostics.')
+        body = (text_export(artifact) if format == 'txt' else json.dumps(
+            benchmark_template(artifact) if format == 'benchmark' else artifact, ensure_ascii=False, indent=2))
+        extension = 'txt' if format == 'txt' else 'json'
+        return Response(body, mimetype='text/plain' if format == 'txt' else 'application/json',
+            headers={'Content-Disposition': f'attachment; filename="research-{run_id}-{format}.{extension}"',
+                     'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store'})
+
     @app.post('/reviews/prepare')
     def prepare_prospect():
         try:
@@ -207,6 +225,7 @@ def register(app):
         try:
             rid = preparation.execute(app.config['LEAD_DB_PATH'], request.form.get('organization_id', ''),
                 request.form.get('campaign', ''), expected_attempt=expected_attempt,
+                mode=request.form.get('mode'), exploratory=request.form.get('exploratory') == 'yes',
                 **app.config.get('PREPARATION_DEPENDENCIES', {}))
         except (ValueError, OSError, TypeError) as exc:
             code, message = start_failure(exc)
@@ -228,6 +247,7 @@ def register(app):
                 oid, campaign = source['organization_id'], source['campaign_id']
             rid = preparation.execute(app.config['LEAD_DB_PATH'], oid, campaign,
                 expected_attempt=expected_attempt, retained_review_id=review_id, retained_revision=revision,
+                mode=request.form.get('mode'), exploratory=request.form.get('exploratory') == 'yes',
                 **app.config.get('PREPARATION_DEPENDENCIES', {}))
         except (ValueError, OSError, KeyError, TypeError) as exc:
             code, message = start_failure(exc)
@@ -281,7 +301,7 @@ def actionable(db, row):
     from . import preparation
     from .research_identity import digest
     packet = row['details']
-    if row['synthetic'] or packet.get('generator') != preparation.VERSION or not packet.get('payload'):
+    if row['synthetic'] or packet.get('mode') == 'research-only' or packet.get('generator') != preparation.VERSION or not packet.get('payload'):
         return None
     if digest(packet['payload']) != packet.get('payload_sha256'):
         return None
@@ -349,7 +369,7 @@ def apply(db, review_id, form):
             raise ValueError('stale_review_revision')
         adapted = actionable(db, row)
         if adapted is None:
-            if (row['synthetic'] or packet.get('generator') != preparation.VERSION or packet.get('payload')
+            if (row['synthetic'] or packet.get('generator') != preparation.VERSION or (packet.get('payload') and packet.get('mode') != 'research-only')
                     or row['preparation_status'] == 'running'
                     or form.get('action') not in ('reject', 'defer', 'resume')
                     or int(form.get('revision', '-1')) != packet['revision']):

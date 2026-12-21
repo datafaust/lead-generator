@@ -1,3 +1,14 @@
+## Research-only preparation and quality comparison — issue #60 (2026-12-21)
+
+Normal preparation now offers strict and explicitly unverified research-only modes.
+Research-only retains the research baseline, skips downstream verification/contact/
+outreach stages, and optionally runs separate unverified opportunity exploration.
+Existing dossiers have read-only text/JSON exports and artifact-bound offline human
+benchmark templates covering quality, usefulness, time/cost and verification errors.
+Original research and accounting are preserved. No contact/outreach eligibility is
+granted. Targeted verification policy remains a subsequent milestone informed by
+independent benchmark findings; live factual quality has not been evaluated here.
+
 ## Repeatable retained preparation — issue #56 (2026-12-20)
 
 Explicit preparation now accepts completed and eligible incomplete retained

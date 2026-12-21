@@ -4,6 +4,7 @@ import json
 import os
 import re
 import inspect
+import time
 from contextlib import closing
 from datetime import date
 from pathlib import Path
@@ -178,13 +179,18 @@ def review_payload(oid, name, run, identity_hash, stages, failure=None):
 
 
 def execute(database, oid, campaign, *, expected_attempt=0, research_settings=None,
-            research_backend=None, completion_transport=None, documents=(), acquire=True, retained_review_id=None, retained_revision=None):
+            research_backend=None, completion_transport=None, documents=(), acquire=True, retained_review_id=None, retained_revision=None,
+            mode=None, exploratory=False):
     """One explicit start, one prospect, no implicit retry or paid browsing.
 
     Each attempt retains all stage outputs; all-history reconciliation precedes
     each dispatch. The new allowance is measured from reconciled cumulative spend.
     The lock covers both database intents and the existing append-only journals.
     """
+    mode = mode or os.environ.get('LEAD_GENERATOR_PREPARATION_MODE', 'strict')
+    if mode not in ('strict', 'research-only') or (exploratory and mode != 'research-only'):
+        raise ValueError('invalid_preparation_mode')
+    started = time.monotonic()
     database = Path(database).resolve()
     try:
         config = (research_settings or settings()).validate()
@@ -232,7 +238,7 @@ def execute(database, oid, campaign, *, expected_attempt=0, research_settings=No
                         or source['research_run_id'] is None):
                     raise ValueError('invalid_retained_revalidation_request')
                 retained_run = source['research_run_id']
-                if source_packet.get('identity_decision'):
+                if mode == 'strict' and source_packet.get('identity_decision'):
                     decision = source_packet['identity_decision']
                     try:
                         disposition = decision['adjudication']['disposition']
@@ -278,10 +284,10 @@ def execute(database, oid, campaign, *, expected_attempt=0, research_settings=No
                 root = directory / str(pid)
                 client = OpenRouterVerifier(root, .25, completion_transport)
                 v.write_json(client.directory / 'allowance.json', dict(budget=.25, model='openai/gpt-5-mini', started_at=v.now()))
-                declaration = dict(generator=VERSION, settings=config.configuration(), billing_directory=str(client.directory),
+                declaration = dict(generator=VERSION, mode=mode, exploratory=exploratory, settings=config.configuration(), billing_directory=str(client.directory),
                                    spent_before=before, budget=config.batch_budget, identity=research.input_fingerprint(db, oid))
                 db.execute('UPDATE preparation_runs SET settings_json=? WHERE preparation_run_id=?', (research.encoded(declaration), pid))
-                packet = dict(generator=VERSION, stages={}, stage_hashes={}, stage_bindings={}, stage_reuse={}, payload=None, revision=0, events=[],
+                packet = dict(generator=VERSION, mode=mode, stages={}, stage_hashes={}, stage_bindings={}, stage_reuse={}, payload=None, revision=0, events=[],
                               contact_status='missing', draft_status='missing', candidate_id=None, approval=None)
                 if identity_confirmation:
                     packet.update(identity_inheritance=identity_confirmation, identity_decision=source_packet['identity_decision'])
@@ -319,7 +325,7 @@ def execute(database, oid, campaign, *, expected_attempt=0, research_settings=No
             corroborate_name = False
             name = research.prepare_input(db, oid)['name']
             try:
-                for stage in pipeline.STAGES[:-1]:
+                for stage in (('research',) if mode == 'research-only' else pipeline.STAGES[:-1]):
                     packet['active_stage'] = stage
                     save(db, rid, packet)
                     gate()
@@ -441,6 +447,35 @@ def execute(database, oid, campaign, *, expected_attempt=0, research_settings=No
                     packet['stage_hashes'][stage] = digest(value)
                     save(db, rid, packet)
                     gate()
+                if mode == 'research-only':
+                    from .research_quality import export_run, opportunity_bundle
+                    artifact = export_run(db, run)
+                    packet['research_export'] = artifact
+                    packet['skipped_stages'] = {s: 'deliberately_skipped_research_only'
+                        for s in ('verification', 'contacts', 'opportunities', 'outreach')}
+                    if exploratory:
+                        stage = 'exploratory_opportunities'
+                        packet['active_stage'] = stage
+                        save(db, rid, packet)
+                        value = clients[1].analyze(opportunity_bundle(artifact))
+                        value.update(status='unverified_exploration', identity_status='unverified',
+                                     contact_eligible=False, outreach_eligible=False)
+                        packet['stages'][stage] = value
+                        packet['stage_hashes'][stage] = digest(value)
+                    payload = review_payload(oid, name, run, declaration['identity'], prior)
+                    payload.update(identity_status='unverified',
+                        identity_assessment='Source-reported and unverified; verification deliberately skipped.',
+                        restrictions=artifact['restrictions'], incomplete_stages=[])
+                    packet.update(payload=payload, payload_sha256=digest(payload), active_stage=None)
+                    spent = gate()
+                    summary = json.loads(db.execute('SELECT summary_json FROM preparation_runs WHERE preparation_run_id=?', (pid,)).fetchone()[0])
+                    summary.update(mode=mode, outcome='research_only_completed', spent=spent-before,
+                                   duration_seconds=time.monotonic()-started, research=artifact['provenance'])
+                    save(db, rid, packet)
+                    with db:
+                        db.execute("UPDATE preparation_runs SET status='completed',completed_at=?,summary_json=? WHERE preparation_run_id=?",
+                            (v.now(), research.encoded(summary), pid))
+                    return rid
                 payload = review_payload(oid, name, run, declaration['identity'], prior)
                 if packet.get('revalidation'):
                     payload['provenance']['revalidation'] = packet['revalidation']
@@ -451,7 +486,8 @@ def execute(database, oid, campaign, *, expected_attempt=0, research_settings=No
                                           'deferred' if original.get('status') == 'abstained' else 'rejected')
                 spent = gate()
                 summary = json.loads(db.execute('SELECT summary_json FROM preparation_runs WHERE preparation_run_id=?', (pid,)).fetchone()[0])
-                summary.update(spent=spent-before, outcome=packet['draft_status'])
+                summary.update(mode=mode, duration_seconds=time.monotonic()-started,
+                               spent=spent-before, outcome=packet['draft_status'])
                 with db:
                     if packet['draft_status'] == 'pending-review':
                         draft_id = save_outreach_draft(db, oid, 'general_it', 'professional_warm', 'short',
@@ -492,7 +528,7 @@ def execute(database, oid, campaign, *, expected_attempt=0, research_settings=No
                     packet.update(payload=payload, payload_sha256=digest(payload), active_stage=None)
                 save(db, rid, packet)
                 summary = json.loads(db.execute('SELECT summary_json FROM preparation_runs WHERE preparation_run_id=?', (pid,)).fetchone()[0])
-                summary.update(packet['failure'])
+                summary.update(packet['failure'], mode=mode, duration_seconds=time.monotonic()-started)
                 with db:
                     db.execute('UPDATE preparation_runs SET status=?,completed_at=?,summary_json=? WHERE preparation_run_id=?',
                         ('interrupted' if systemic else 'failed', v.now(), research.encoded(summary), pid))
@@ -505,6 +541,8 @@ def guard(db, row, packet, *, require_identity=True, identity_only=False, _seen=
     """Approval/copy binding: canonical identities, unchanged evidence and accounting."""
     prep = db.execute('SELECT * FROM preparation_runs WHERE preparation_run_id=?', (row['preparation_run_id'],)).fetchone()
     declaration = json.loads(prep['settings_json'])
+    if declaration.get('mode') == 'research-only':
+        raise ValueError('research_only_not_eligible')
     payload = packet['payload']
     if (prep['status'] not in (('completed',) if require_identity else ('completed', 'failed')) or declaration.get('generator') != VERSION
             or digest(payload) != packet['payload_sha256'] or payload['organization_id'] != row['organization_id']

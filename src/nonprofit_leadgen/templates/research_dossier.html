@@ -1,9 +1,11 @@
 <section class="panel">
 <h2>Organization research</h2>
+<p><strong>Source-reported and unverified findings. Hypotheses remain inferences.</strong></p>
 <p>Research gathers evidence for human review. Contacts are candidates, source claims remain unverified, and provider citations do not establish independent verification.</p>
 {% if not research_runs %}<p>No research runs. Use the CLI to preview authorization and run bounded research.</p>{% else %}
 <ul>{% for run in research_runs %}<li><a href="{{ url_for('detail',lead_id=lead.organization_id,research_run=run.run_id,**list_state) }}">Run {{ run.run_id }}</a>: {{ run.status }} · {{ run.backend }} / {{ run.model }} · {{ run.started_at }}{% if run.preferred %} · preferred{% endif %}</li>{% endfor %}</ul>
 {% if research_run %}
+<p>Read-only unverified export: <a href="{{ url_for('export_research', run_id=research_run.run_id, format='txt') }}">Human-readable dossier</a> · <a href="{{ url_for('export_research', run_id=research_run.run_id, format='json') }}">JSON and provenance</a> · <a href="{{ url_for('export_research', run_id=research_run.run_id, format='benchmark') }}">Benchmark assessment template</a>. No paid requests.</p>
 <h3>Run {{ research_run.run_id }} · {{ research_run.status }}</h3>
 <p>{{ research_run.backend }} / {{ research_run.model }} · prompt {{ research_run.prompt_version }} · schema {{ research_run.schema_version }} · {{ research_run.completed_at or 'Completion unknown' }} · duration {{ research_run.duration_seconds if research_run.duration_seconds is not none else 'unknown' }} seconds</p>
 <p>Cost: {% if research_run.metrics and research_run.metrics.get('actual_cost') is not none %}${{ research_run.metrics.actual_cost }} actual reported{% elif research_run.metrics and research_run.metrics.get('estimated_cost') is not none %}${{ research_run.metrics.estimated_cost }} estimated (actual charge unknown){% else %}unknown{% endif %}. Request reservation ${{ research_run.reserved_cost }} (not an actual charge or hard provider cap).</p>
@@ -19,7 +21,7 @@
 {% elif research_run.status in ('failed','incomplete','uncertain','interrupted') %}<p>Diagnostic artifact unavailable. Original output and specific validation error were not retained.</p>{% endif %}
 {% for warning in research_run.warnings or [] %}<p class="warning">{{ warning }}</p>{% endfor %}
 {% if research_run.dossier %}{% set d=research_run.dossier %}
-<h3>{{ d.organization_identity.name }} · identity {{ d.organization_identity.match_status }}</h3>
+<h3>{{ d.organization_identity.name }} · model-reported identity match {{ d.organization_identity.match_status }} · unverified</h3>
 {% if safe_research_url(d.organization_identity.website) %}<p><a href="{{ d.organization_identity.website }}" target="_blank" rel="noopener noreferrer">Reported official website</a></p>{% endif %}
 <p>{{ d.organization_summary.text }} ({{ d.organization_summary.kind }}; {{ d.organization_summary.evidence_ids|join(', ') }})</p>
 {% for section in research_sections %}

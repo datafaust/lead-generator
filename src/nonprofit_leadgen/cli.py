@@ -155,8 +155,28 @@ def main(argv=None):
     synthetic = sub.add_parser('prepare-synthetic-reviews', help='Offline schema-7 fixtures for five existing businesses; preview by default')
     synthetic.add_argument('--id', action='append', required=True, dest='organization_ids')
     synthetic.add_argument('--apply', action='store_true', help='Append synthetic records to the explicitly selected database')
+    quality = sub.add_parser('research-export', help='Read-only unverified dossier export or offline benchmark')
+    quality.add_argument('--run', type=int, required=True)
+    quality.add_argument('--format', choices=('json', 'txt', 'benchmark'), default='json')
+    quality.add_argument('--assessment', help='Completed local benchmark JSON; emits comparison without model calls')
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
+    if args.command == 'research-export':
+        from .research_quality import export_run, text_export, benchmark_template, benchmark
+        from .research_history import local_json
+        try:
+            with read_only(args.db) as db:
+                artifact = export_run(db, args.run)
+            if args.assessment:
+                value, _ = local_json(args.assessment, 100000)
+                print(json.dumps(benchmark(artifact, value), indent=2))
+            elif args.format == 'txt':
+                print(text_export(artifact), end='')
+            else:
+                print(json.dumps(benchmark_template(artifact) if args.format == 'benchmark' else artifact, indent=2))
+            return 0
+        except (ValueError, OSError, KeyError, TypeError, sqlite3.Error):
+            parser.error('Research export/benchmark unavailable; inspect run or assessment structure and artifact binding.')
     if args.command == 'prepare-synthetic-reviews':
         from .synthetic_reviews import prepare
         try:

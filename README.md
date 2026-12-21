@@ -608,3 +608,51 @@ and accounting snapshots before closing the hold; unknown charges remain blocked
 Then explicitly start a new preparation attempt. Matching completed research is reused,
 and failed output is never promoted or approved by recovery. No database edits or
 server configuration changes are required for an uncharged endpoint-preflight failure.
+
+### Research-only preparation and quality benchmarks (#60)
+
+Select **Research only — unverified** in the normal preparation form or set
+`LEAD_GENERATOR_PREPARATION_MODE=research-only` in the existing application environment
+file. Strict verification remains the default and is always selectable. Research-only
+uses the same research model, prompt, schema and search/fetch settings. It skips
+independent acquisition, semantic verification, contact qualification and outreach
+preparation deliberately, rather than recording verification failure. Existing
+structural, source restriction, spending and accounting checks still apply.
+
+A matching completed run is reused. The retained-output form can also select this
+mode, using existing read-only revalidation without promoting the original artifact.
+Optional exploratory opportunities use the existing bounded analyzer and public
+research observations in a separate unverified stage within the existing $0.50
+attempt budget. They never establish identity, accepted contacts or outreach eligibility.
+No sending occurs. Original dossiers, citations, status and billing remain unchanged.
+
+Every retained research view offers human-readable text, JSON/provenance and a
+benchmark template download. These read-only exports need no inference key or new
+paid request, including when verification failed or sources are unavailable. Invalid
+or incomplete runs without accepted dossier JSON export metadata only; inspect the
+original diagnostics separately. Export files contain public contact candidates and
+should stay in the ignored `exports/` directory.
+
+Equivalent offline CLI usage (run IDs refer to the selected database):
+
+```bash
+nonprofit-leadgen --db data/nonprofits.db research-export --run 8 --format txt
+nonprofit-leadgen --db data/nonprofits.db research-export --run 8 --format json
+nonprofit-leadgen --db data/nonprofits.db research-export --run 8 --format benchmark
+nonprofit-leadgen --db data/nonprofits.db research-export --run 8 --assessment exports/assessment.json
+```
+
+Save the template locally and fill it from independent human or ChatGPT research.
+Record evaluator, comparator, reference sources and notes. Score factual accuracy,
+completeness, identity correctness, contact correctness and commercial usefulness on
+0–5 (0 unacceptable, 3 useful with material gaps, 5 excellent). Count assessed and
+unsupported claims; use null for unassessed metrics. For verification, a positive is
+a claim marked supported: count false positives against the independent reference,
+and false negatives when a reference-supported claim was rejected. Deliberately
+skipped or unavailable verification remains unassessed, not a negative result.
+The comparison reports unsupported-claim rate, FP/(FP+TN), FN/(FN+TP), original
+execution duration/cost and optional comparator duration/cost. Null denominators
+remain unknown. The original run SHA256 binds assessments to retained artifacts;
+a mismatched assessment is rejected. Scores are human judgments, never automatic
+verification or approval. No reference research or live quality evaluation is run
+by this command.
