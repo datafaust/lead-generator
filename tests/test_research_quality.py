@@ -17,7 +17,7 @@ def start(app, oid, latest=0, **extra):
         campaign='business_paid', expected_attempt=latest, mode='research-only', **extra))
 
 
-@pytest.mark.parametrize('version', ['organization-research-2', 'organization-research-3', 'organization-research-4'])
+@pytest.mark.parametrize('version', ['organization-research-2', 'organization-research-3', 'organization-research-4', 'organization-research-5'])
 def test_research_only_normal_path_reuse_export_and_approval_denial(production, monkeypatch, version):
     app, path, ids, backend, transport = production
     deps = app.config['PREPARATION_DEPENDENCIES']

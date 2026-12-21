@@ -231,6 +231,23 @@ V2 and V3 text and historical configurations remain unchanged; CLI defaults to V
 and normal preparation retains its existing V3 default. No automatic contact acceptance
 or outreach is introduced.
 
+Experimental V5 is explicitly selectable with
+`research --prompt-version organization-research-5` and the existing model, campaign
+and budget options. It preserves V3 and adds three distinct search objectives
+(identity/primary sources, leadership/emails/ownership, external operations/technology),
+subject to configured limits, permissions and genuine tool failures. It also explicitly
+restricts `professional_contacts.email` to source-published email addresses and requires
+review of investigated-page URLs against their evidence IDs. V5 uses the same trusted
+date, configuration fingerprints, schema, validation and artifact retention; all existing
+prompts and production defaults remain unchanged.
+
+After approved deployment, the owner will benchmark V5 against retained V3/V4 runs
+for Ahad&Co CPA and Sidakis Insurance Agency using `openai/gpt-4.1-mini`, Exa search
+and fetch, 3 searches, 10 results per search, 6 fetches, 9 tool calls, low search context
+and 6000 output tokens (issue #64). Compare actual search execution, leadership,
+contacts, operational/technology intelligence, evidence accuracy, cost, runtime and
+successful completion. No paid benchmark is run by automated tests.
+
 Offline instruction and integration checks do not establish live research quality.
 After review, approval and deployment, the owner should compare paired V3/V4 runs
 with identical retrieval/model/budget settings as described in issue #62, assessing
