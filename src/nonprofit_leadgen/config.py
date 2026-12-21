@@ -1,4 +1,5 @@
 """Optional checkout-local settings. Never discover or execute environment files."""
+import math
 import os
 import re
 from io import StringIO
@@ -12,7 +13,8 @@ PROJECT_ENV = _PACKAGE_DIR.parents[1] / '.env' if _PACKAGE_DIR.parent.name == 's
 ENV_KEYS = ('EXA_API_KEY', 'OPENROUTER_API_KEY', 'OPENROUTER_MODEL', 'OPENROUTER_PROVIDER',
             'OPENROUTER_SEARCH_ENGINE', 'OPENROUTER_FETCH_ENGINE', 'OLLAMA_MODEL',
             'LEAD_GENERATOR_DB', 'LEAD_GENERATOR_ALLOWED_HOSTS', 'LEAD_GENERATOR_PREPARATION_MODE',
-            'LEAD_GENERATOR_OLLAMA_ENABLED', 'LEAD_GENERATOR_REVIEW_DIRECTORY')
+            'LEAD_GENERATOR_OLLAMA_ENABLED', 'LEAD_GENERATOR_REVIEW_DIRECTORY',
+            'LEAD_GENERATOR_HYBRID_BATCH_BUDGET')
 MAX_ENV_BYTES = 65536
 
 
@@ -58,3 +60,14 @@ def ollama_enabled():
     if value not in ('true', 'false'):
         raise ValueError('LEAD_GENERATOR_OLLAMA_ENABLED must be true or false')
     return value == 'true'
+
+
+def hybrid_batch_budget():
+    """Absolute hybrid ceiling in USD; historical shared-ledger spend still counts."""
+    try:
+        budget = float(os.environ.get('LEAD_GENERATOR_HYBRID_BATCH_BUDGET', '0.50'))
+        if not math.isfinite(budget) or budget <= 0:
+            raise ValueError()
+    except ValueError:
+        raise ValueError('invalid_hybrid_batch_budget') from None
+    return budget

@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import hybrid_evidence as h, preparation, research, verification as v
+from .config import hybrid_batch_budget
 from .hybrid_exa import ExaClient
 from .research_schema import DOSSIER_SCHEMA, validate_dossier
 from .research_identity import digest
@@ -176,6 +177,7 @@ class Pipeline:
 
 
 def execute(database, oid, campaign, *, expected_run=0, completion_transport=None, exa_transport=None):
+    budget = hybrid_batch_budget()
     database = Path(database).resolve()
     directory = Path(str(database) + '.preparation')
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -192,7 +194,6 @@ def execute(database, oid, campaign, *, expected_run=0, completion_transport=Non
                 if not re.fullmatch(r'[A-Za-z0-9_.-]{12,512}', os.environ.get(key, '')):
                     raise ValueError('missing_or_invalid_' + key.lower())
             before = preparation.reconcile(db)
-            budget = preparation.settings().batch_budget
             if before + .25 > budget + 1e-9:
                 raise ValueError('hybrid_budget_stopped')
             version = db.execute('SELECT profile_version FROM campaign_memberships WHERE organization_id=? AND campaign_id=?', (oid,campaign)).fetchone()[0]

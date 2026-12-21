@@ -79,6 +79,7 @@ class ExaTransport:
 
 @pytest.fixture
 def prospect(tmp_path, monkeypatch):
+    monkeypatch.delenv('LEAD_GENERATOR_HYBRID_BATCH_BUDGET', raising=False)
     monkeypatch.setenv('OPENROUTER_API_KEY','synthetic-test-key')
     monkeypatch.setenv('EXA_API_KEY','synthetic-exa-key')
     path = tmp_path/'hybrid.db'
@@ -236,9 +237,7 @@ def test_suppression_unsafe_input_and_missing_keys_prevent_dispatch(prospect,mon
 
 def test_global_budget_prevents_next_dispatch(prospect,monkeypatch):
     path,oid=prospect
-    from dataclasses import replace
-    config=preparation.settings()
-    monkeypatch.setattr(preparation,'settings',lambda:replace(config,batch_budget=.249))
+    monkeypatch.setenv('LEAD_GENERATOR_HYBRID_BATCH_BUDGET', '.249')
     llm,exa=CompletionTransport(),ExaTransport()
     with pytest.raises(ValueError,match='budget'):
         hybrid.execute(path,oid,'business_paid',completion_transport=llm,exa_transport=exa)
@@ -285,3 +284,70 @@ def test_untrusted_source_instructions_stay_quoted_and_html_escaped(prospect):
     assert response.status_code == 200
     assert b'<script>alert(' not in response.data
     assert b'&lt;script&gt;' in response.data
+
+
+@pytest.mark.parametrize('value', ['', ' ', 'invalid', '0', '-1', 'nan', 'inf', '-inf', '1e309', '1e-999'])
+def test_invalid_budget_blocks_without_records_or_calls(prospect, monkeypatch, value):
+    path, oid = prospect
+    monkeypatch.setenv('LEAD_GENERATOR_HYBRID_BATCH_BUDGET', value)
+    llm, exa = CompletionTransport(), ExaTransport()
+    with pytest.raises(ValueError, match='^invalid_hybrid_batch_budget$'):
+        hybrid.execute(path, oid, 'business_paid', completion_transport=llm, exa_transport=exa)
+    assert not llm.calls and not exa.calls
+    with closing(connect(path)) as db:
+        assert db.execute('SELECT count(*) FROM preparation_runs').fetchone()[0] == 0
+        assert db.execute('SELECT count(*) FROM research_runs').fetchone()[0] == 0
+    response = create_app(path).test_client().get('/reviews2')
+    assert response.status_code == 409
+    assert b'invalid_hybrid_batch_budget' in response.data
+
+
+@pytest.mark.parametrize('original_budget,new_budget', [(None, '1.25'), ('1.25', '0.50')])
+def test_changed_ceiling_preserves_history_and_counts_prior_charges(prospect, monkeypatch, original_budget, new_budget):
+    from pathlib import Path
+    path, oid = prospect
+    if original_budget is not None:
+        monkeypatch.setenv('LEAD_GENERATOR_HYBRID_BATCH_BUDGET', original_budget)
+    llm, exa = CompletionTransport(), ExaTransport()
+    rid = hybrid.execute(path, oid, 'business_paid', completion_transport=llm, exa_transport=exa)
+    with closing(connect(path)) as db:
+        original_run = dict(db.execute('SELECT * FROM research_runs').fetchone())
+        original_prep = dict(db.execute('SELECT * FROM preparation_runs').fetchone())
+        declaration = json.loads(original_prep['settings_json'])
+        assert declaration['budget'] == float(original_budget or '.50')
+        spent = preparation.reconcile(db)
+        assert spent > 0
+    journals = {p: p.read_bytes() for p in Path(declaration['billing_directory']).glob('*.json')}
+    calls = len(llm.calls), len(exa.calls)
+    # A full run allowance remains necessary even though prior calls were cheap.
+    monkeypatch.setenv('LEAD_GENERATOR_HYBRID_BATCH_BUDGET', '.25')
+    with pytest.raises(ValueError, match='^hybrid_budget_stopped$'):
+        hybrid.execute(path, oid, 'business_paid', expected_run=rid, completion_transport=llm, exa_transport=exa)
+    assert (len(llm.calls), len(exa.calls)) == calls
+    monkeypatch.setenv('LEAD_GENERATOR_HYBRID_BATCH_BUDGET', new_budget)
+    response = create_app(path).test_client().get('/reviews2')
+    assert response.status_code == 200
+    assert f'cumulative hybrid spending ceiling (${float(new_budget):.2f})'.encode() in response.data
+    second = hybrid.execute(path, oid, 'business_paid', expected_run=rid, completion_transport=llm, exa_transport=exa)
+    with closing(connect(path)) as db:
+        assert dict(db.execute('SELECT * FROM research_runs WHERE run_id=?', (rid,)).fetchone()) == original_run
+        assert dict(db.execute('SELECT * FROM preparation_runs WHERE preparation_run_id=?', (original_prep['preparation_run_id'],)).fetchone()) == original_prep
+        new = json.loads(db.execute('SELECT settings_json FROM preparation_runs ORDER BY preparation_run_id DESC').fetchone()[0])
+        assert new['budget'] == float(new_budget)
+        assert new['spent_before'] == spent
+        assert preparation.reconcile(db) == pytest.approx(2 * spent)
+        row = db.execute('SELECT * FROM research_runs WHERE run_id=?', (second,)).fetchone()
+        assert row['status'] == 'completed'
+        assert row['reserved_cost'] == .25
+        assert json.loads(row['configuration_json'])['request_budget'] == .25
+    assert all(p.read_bytes() == content for p, content in journals.items())
+
+
+@pytest.mark.parametrize('value,display', [(None, '0.50'), ('1.25', '1.25'), ('.249', '0.249')])
+def test_workspace_displays_effective_ceiling(prospect, monkeypatch, value, display):
+    path, _ = prospect
+    if value is not None:
+        monkeypatch.setenv('LEAD_GENERATOR_HYBRID_BATCH_BUDGET', value)
+    response = create_app(path).test_client().get('/reviews2')
+    assert response.status_code == 200
+    assert f'cumulative hybrid spending ceiling (${display})'.encode() in response.data

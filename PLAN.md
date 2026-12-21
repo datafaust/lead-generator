@@ -1,3 +1,11 @@
+## Configurable hybrid spending ceiling — issue #68 (2026-12-21)
+
+`LEAD_GENERATOR_HYBRID_BATCH_BUDGET` sets the absolute hybrid cumulative ceiling
+(default $0.50), counting shared historical charges. New runs retain the effective
+ceiling; `/reviews2` displays it. Invalid settings block execution. The $0.25 run
+allowance, historical accounting and legacy preparation budgets stay unchanged.
+Configuration and pilot instructions are in `.env.example` and README.
+
 ## Experimental adaptive hybrid research — issue #66 (2026-12-21)
 
 Adds independent `/reviews2` execution and inspection for existing campaigns and
