@@ -212,16 +212,46 @@ than inventing findings. Do not expose this review or internal reasoning.
 '''
 
 
+# V5 retains V3 verbatim and adds only execution and output-review requirements.
+PROMPT_V5 = PROMPT_V3 + '''
+Explicit research execution: perform three distinct search operations when the configured
+search budget and access permissions permit, addressing these distinct objectives:
+1. Organizational identity, official website and primary organizational sources.
+2. Executive and operational leadership, published professional email addresses and
+   relevant organizational ownership information.
+3. Organization-specific external operational and technology intelligence: named software,
+   vendor relationships, public workflow documentation, credible reporting and relevant developments.
+Retrieving the homepage alone does not satisfy these requirements. Do not return the final
+dossier before investigating all three objectives unless configured limits, access restrictions
+or genuine tool failures prevent completion. If fewer than three searches are permitted,
+prioritize and combine objectives within the available budget. Use targeted webpage fetches
+to resolve consequential gaps and obtain evidence not adequately covered in search results.
+Do not perform redundant searches or fetches solely to consume remaining capacity. Record
+genuine research limitations; never claim that an unperformed operation occurred.
+
+Email schema compliance: professional_contacts.email accepts only actual source-published
+email addresses. Never place telephone numbers, fax numbers, contact form URLs or other
+non-email values in this field. Preserve non-email contact channels in appropriate existing
+narrative or evidence fields. Retain correctly classified general business inboxes; never
+associate a shared inbox with a named individual without explicit source evidence.
+Do not fabricate email addresses.
+
+Final evidence review: investigated_pages URLs must correspond to the sources identified
+by their evidence_ids. Recheck these associations before returning the dossier.
+'''
+
+
 def research_prompt(version, as_of=None):
     """Only a validated operator/UTC date is interpolated, never source/model text."""
     if version == 'organization-research-2':
         if as_of is not None:
             raise ValueError('prompt 2 has no as-of context')
         return PROMPT
-    if version not in ('organization-research-3', 'organization-research-4'):
+    if version not in ('organization-research-3', 'organization-research-4', 'organization-research-5'):
         raise ValueError('unsupported research prompt version')
     if not isinstance(as_of, str) or len(as_of) != 10:
         raise ValueError('trusted research date must be YYYY-MM-DD')
     if date.fromisoformat(as_of).isoformat() != as_of:
         raise ValueError('trusted research date must be YYYY-MM-DD')
-    return (PROMPT_V3 if version == 'organization-research-3' else PROMPT_V4) + '\nTrusted research as-of date (UTC): ' + as_of + '\n'
+    return {'organization-research-3': PROMPT_V3, 'organization-research-4': PROMPT_V4,
+            'organization-research-5': PROMPT_V5}[version] + '\nTrusted research as-of date (UTC): ' + as_of + '\n'

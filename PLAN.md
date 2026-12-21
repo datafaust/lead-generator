@@ -1,3 +1,16 @@
+## Experimental explicit research V5 — issue #64 (2026-12-21)
+
+V5 extends V3 with explicit, budget-aware search execution objectives, email-field
+compliance and investigated-page/evidence URL review. Existing selection, trusted
+dates, configuration fingerprinting and retained research paths support V5; V2–V4,
+production defaults, schema, validators and downstream behavior remain unchanged.
+Offline checks cover implementation and compatibility. Live effectiveness awaits
+owner benchmarks after independent review, approval and deployment; see README.
+No paid research or production changes are part of implementation.
+Validation: 1,658 offline tests passed, 18 private-artifact skips and one existing
+pytest deprecation warning. Lock, dependency and whitespace checks passed.
+Container validation requires the unavailable local Docker daemon socket.
+
 ## Experimental directed research V4 — issue #62 (2026-12-21)
 
 Explicit CLI/settings selection adds identity, leadership/contact and external
