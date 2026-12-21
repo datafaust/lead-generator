@@ -154,7 +154,7 @@ def recover(db, run_id):
 
 def execute(db, organization_id, campaign, settings, *, force=False, backend=None, public_input=None, continuation_accounting=None):
     settings.validate()
-    if settings.prompt_version == 'organization-research-3' and settings.research_as_of is None:
+    if settings.prompt_version in ('organization-research-3', 'organization-research-4') and settings.research_as_of is None:
         settings = replace(settings, research_as_of=datetime.now(timezone.utc).date().isoformat())
     if db.in_transaction:
         raise ValueError('commit local changes before research')

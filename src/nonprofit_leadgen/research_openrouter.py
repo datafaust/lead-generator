@@ -298,7 +298,7 @@ class OpenRouterBackend:
         if len(user.encode()) > settings.max_input_bytes:
             raise ResearchError('research_input_limit', metrics=uncharged_metrics('research_input_limit'))
         as_of = settings.research_as_of
-        if settings.prompt_version == 'organization-research-3' and as_of is None:
+        if settings.prompt_version in ('organization-research-3', 'organization-research-4') and as_of is None:
             as_of = datetime.now(timezone.utc).date().isoformat()
         prompt = research_prompt(settings.prompt_version, as_of)
         payload = dict(model=settings.model,

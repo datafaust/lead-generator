@@ -102,7 +102,7 @@ def main(argv=None):
     research.add_argument('--preview', '--dry-run', action='store_true')
     research.add_argument('--backend', default='openrouter')
     research.add_argument('--model')
-    research.add_argument('--prompt-version', choices=['organization-research-2','organization-research-3'], default='organization-research-2')
+    research.add_argument('--prompt-version', choices=['organization-research-2','organization-research-3','organization-research-4'], default='organization-research-2')
     research.add_argument('--reasoning-effort', choices=['none','low','medium','high','xhigh'], help='Explicit reasoning selection; omitted preserves provider default')
     research.add_argument('--provider')
     research.add_argument('--search-engine')
