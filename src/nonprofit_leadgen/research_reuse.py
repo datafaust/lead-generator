@@ -20,6 +20,8 @@ def candidate(db, run_id, organization_id, campaign):
     """
     row = db.execute('SELECT * FROM research_runs WHERE run_id=? AND organization_id=? AND campaign_id=?',
                      (run_id, organization_id, campaign)).fetchone()
+    if row is not None and row['prompt_version'] == 'hybrid-research-3.3':
+        raise ValueError('hybrid_research_is_unverified')
     if row is None or row['status'] not in ('completed', 'incomplete') or row['error_code'] not in (None, 'dossier_validation_failed'):
         raise ValueError('retained_validation_failure_required')
     diagnostic = json.loads(row['diagnostics_json'])

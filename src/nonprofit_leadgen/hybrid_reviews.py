@@ -1,0 +1,81 @@
+"""Experimental research inspection; shared origin/CSRF and deployment access controls."""
+import json
+from contextlib import closing
+from pathlib import Path
+
+from flask import abort, render_template, request, redirect, url_for, Response
+
+from . import hybrid_research as hybrid
+from .research import encoded
+from .research_schema import SECTIONS, safe_url
+from .research_identity import digest
+from .storage import connect
+from .verification import load_json
+
+
+def register(app):
+    @app.get('/reviews2')
+    def hybrid_workspace():
+        campaign = request.args.get('campaign', 'business_paid')
+        oid = request.args.get('organization_id')
+        selected = request.args.get('run_id', type=int)
+        with closing(connect(app.config['LEAD_DB_PATH'])) as db:
+            campaigns = [r[0] for r in db.execute('SELECT DISTINCT campaign_id FROM campaigns')]
+            if campaign not in campaigns:
+                campaign = campaigns[0] if campaigns else ''
+            prospects = [dict(r) for r in db.execute('''SELECT o.organization_id,o.name FROM organizations o
+                JOIN campaign_memberships m USING(organization_id) WHERE m.campaign_id=? ORDER BY o.name''',(campaign,))]
+            if oid is None and prospects:
+                oid = prospects[0]['organization_id']
+            if oid is not None and not any(p['organization_id'] == oid for p in prospects):
+                abort(404)
+            runs = [dict(r) for r in db.execute('SELECT * FROM research_runs WHERE organization_id=? AND campaign_id=? AND prompt_version=? ORDER BY run_id DESC', (oid,campaign,hybrid.VERSION))]
+            run = next((r for r in runs if r['run_id'] == selected), None) if selected is not None else (runs[0] if runs else None)
+            if selected is not None and run is None:
+                abort(404)
+            artifacts = []
+            if run:
+                diagnostic = json.loads(run['diagnostics_json'] or '{}')
+                artifacts = [Path(p).name for p in diagnostic.get('artifacts', {})]
+                for field in ('dossier','evidence','citations','warnings','metrics'):
+                    run[field] = json.loads(run[field + '_json'] or 'null')
+                run['diagnostics'] = None
+        return render_template('hybrid_reviews.html', campaigns=campaigns, campaign=campaign,
+            prospects=prospects, oid=oid, runs=runs, research_run=run, research_runs=[run] if run else [],
+            research_sections=SECTIONS, safe_research_url=safe_url, artifacts=artifacts,
+            hybrid_workspace=True, csrf_token=app.config['DRAFT_CSRF_TOKEN'],
+            latest=runs[0]['run_id'] if runs else 0)
+
+    @app.post('/reviews2/research')
+    def hybrid_start():
+        if request.form.get('authorize_paid') != 'yes':
+            abort(400, 'Explicit paid research authorization required')
+        try:
+            oid = request.form['organization_id']
+            expected = int(request.form['expected_run'])
+            campaign = request.form['campaign']
+            run_id = hybrid.execute(app.config['LEAD_DB_PATH'],oid,campaign,expected_run=expected)
+        except (ValueError, KeyError, OSError) as exc:
+            # Bounded codes; raw provider/request exceptions never reach the browser.
+            return render_template('hybrid_reviews.html', start_error=hybrid.failure_code(exc)), 409
+        return redirect(url_for('hybrid_workspace',campaign=campaign,organization_id=oid,run_id=run_id),code=303)
+
+    @app.get('/reviews2/runs/<int:run_id>/artifacts/<name>')
+    def hybrid_artifact(run_id, name):
+        with closing(connect(app.config['LEAD_DB_PATH'])) as db:
+            row = db.execute('SELECT * FROM research_runs WHERE run_id=? AND prompt_version=?',(run_id,hybrid.VERSION)).fetchone()
+            if not row:
+                abort(404)
+            config = json.loads(row['configuration_json'])
+            root = Path(str(app.config['LEAD_DB_PATH']) + '.preparation') / str(config['preparation_run_id'])
+            manifest = json.loads(row['diagnostics_json'] or '{}').get('artifacts',{})
+            path = root / name
+            if str(path) not in manifest or path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
+                abort(404)
+            try:
+                artifact = load_json(path)
+                if digest(artifact) != manifest[str(path)]:
+                    abort(409)
+            except (OSError,ValueError):
+                abort(409)
+        return Response(encoded(artifact),mimetype='application/json',headers={'X-Content-Type-Options':'nosniff'})

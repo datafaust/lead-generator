@@ -136,6 +136,8 @@ def semantic_spend(directory, seen, intervals):
         uncharged = uncharged_failure({k: value for k, value in m.items()
             if k not in ('input_sha256', 'reservation')}, diagnostic.get('code'))
         ordinary = ordinary_failure(diagnostic)
+        from .hybrid_exa import exa_metrics_valid
+        exa = exa_metrics_valid(m, m.get('provider_completion'), intent)
         if not uncharged and not isinstance(m.get('provider_completion'), dict):
             raise ValueError('invalid_semantic_metrics')
         cost, reservation = m['actual_cost'], intent['reservation']
@@ -151,10 +153,10 @@ def semantic_spend(directory, seen, intervals):
         if (not isinstance(binding, str) or not re.fullmatch('[a-f0-9]{64}', binding)
                 or m['input_sha256'] != binding or m['reservation'] != reservation
                 or m['cost_kind'] != 'actual' or type(m['retry_count']) is not int or m['retry_count'] != 0
-                or not (uncharged or completed_chat(completion) or ordinary and
+                or not (exa or uncharged or completed_chat(completion) or ordinary and
                         completion.get('endpoint') == 'chat/completions' and
                         completion.get('finish_reason') in ('length', 'content_filter'))
-                or m.get('tool_calls') not in (None, 0) or m.get('search_calls') not in (None, 0)
+                or m.get('tool_calls') not in (None, 0) or (not exa and m.get('search_calls') not in (None, 0))
                 or not cleared
                 or not known_cost(cost) or not known_cost(reservation) or reservation <= 0
                 or cost > reservation or not start <= end <= datetime.now(timezone.utc) or not known_cost(intent['spent_before'])
@@ -309,6 +311,10 @@ def cumulative_spend(db, billing_directory=None, *, billing_directories=()):
     """Reconcile retained research and declared semantic journals, without repair."""
     total, seen, intervals = 0.0, set(), []
     for row in db.execute('SELECT * FROM research_runs'):
+        if row['prompt_version'] == 'hybrid-research-3.3':
+            from .hybrid_research import validate_accounting_run
+            validate_accounting_run(db, row, [*billing_directories, *([billing_directory] if billing_directory is not None else [])])
+            continue  # Charges are reconciled exactly once from declared per-call journals.
         metrics = json.loads(row['metrics_json'])
         if not isinstance(metrics, dict):
             raise ValueError('invalid_research_metrics')

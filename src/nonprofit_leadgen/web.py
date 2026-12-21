@@ -479,6 +479,8 @@ def create_app(db_path="data/nonprofits.db", *, review_directory=None):
     if review_directory is None:
         from .persistent_reviews import register as register_persistent_reviews
         register_persistent_reviews(app)
+        from .hybrid_reviews import register as register_hybrid_reviews
+        register_hybrid_reviews(app)
     if review_directory is not None:
         from .review import register
         register(app, review_directory)
