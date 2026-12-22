@@ -5,3 +5,8 @@
 #review-edit-form label { display: block; margin: 1rem 0; }
 #draft-body { width: 100%; }
 blockquote { border-left: 3px solid #8796a5; padding-left: 1rem; overflow-wrap: anywhere; }
+
+#prospect-search { width: min(100%, 36rem); padding: .5rem; }
+#prospect-results { list-style: none; margin: 0; padding: 0; max-height: 18rem; overflow-y: auto; border: 1px solid #ccd8dd; background: white; }
+#prospect-results [role=option] { padding: .5rem; cursor: pointer; overflow-wrap: anywhere; }
+#prospect-results [role=option]:hover, #prospect-results [aria-selected=true] { background: #e6f3ef; }

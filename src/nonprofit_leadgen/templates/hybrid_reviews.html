@@ -8,7 +8,18 @@
 <a href="{{ url_for('hybrid_workspace') }}">Return to hybrid research</a>
 {% else %}
 <form method="get"><label>Campaign <select name="campaign">{% for c in campaigns %}<option value="{{ c }}" {% if c==campaign %}selected{% endif %}>{{ c }}</option>{% endfor %}</select></label><button>Choose campaign</button></form>
-<form method="get"><input type="hidden" name="campaign" value="{{ campaign }}"><label>Prospect <select name="organization_id">{% for p in prospects %}<option value="{{ p.organization_id }}" {% if p.organization_id==oid %}selected{% endif %}>{{ p.name }} (#{{ p.organization_id }})</option>{% endfor %}</select></label><button>Inspect prospect</button></form>
+<form method="get" id="prospect-picker" data-lookup-url="{{ url_for('hybrid_prospects') }}">
+<input type="hidden" name="campaign" value="{{ campaign }}">
+<input type="hidden" name="organization_id" id="prospect-id" value="{{ oid or '' }}">
+<label for="prospect-search">Prospect</label>
+<input type="text" id="prospect-search" role="combobox" aria-autocomplete="list" aria-expanded="false"
+       aria-controls="prospect-results" aria-describedby="prospect-status" autocomplete="off" maxlength="100"
+       value="{{ (prospect.name ~ ' (#' ~ oid ~ ')') if prospect else '' }}">
+<ul id="prospect-results" role="listbox" aria-label="Matching prospects" hidden></ul>
+<p id="prospect-status" role="status">{{ 'Prospect selected. Inspect to load its research.' if prospect else 'Type a prospect name to search this campaign.' }}</p>
+<button id="inspect-prospect" {% if not oid %}disabled{% endif %}>Inspect prospect</button>
+<noscript>Enable JavaScript to search prospects. Direct prospect and run links still work.</noscript>
+</form>
 {% if oid %}
 <form method="post" action="{{ url_for('hybrid_start') }}">
 <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="campaign" value="{{ campaign }}"><input type="hidden" name="organization_id" value="{{ oid }}"><input type="hidden" name="expected_run" value="{{ latest }}">
@@ -25,4 +36,8 @@
 <h3>Retained execution artifacts</h3><ul>{% for name in artifacts %}<li><a href="{{ url_for('hybrid_artifact',run_id=research_run.run_id,name=name) }}">{{ name }}</a></li>{% endfor %}</ul>
 {% endif %}
 {% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='hybrid-picker.js') }}" defer></script>
 {% endblock %}
