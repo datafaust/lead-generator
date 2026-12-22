@@ -12,13 +12,31 @@ from pathlib import Path
 from . import hybrid_evidence as h, preparation, research, verification as v
 from .config import hybrid_batch_budget
 from .hybrid_exa import ExaClient
-from .research_schema import DOSSIER_SCHEMA, validate_dossier
+from .research_schema import DOSSIER_SCHEMA, DossierValidationError, SECTIONS, _shape, validate_dossier
+from .research_diagnostics import artifact
 from .research_identity import digest
 from .storage import connect
 from .verification_openrouter import OpenRouterVerifier, CompletionStructureError, content_rejection, ordinary_failure
 from .website_check import research_source_restricted
 
 VERSION = 'hybrid-research-3.3'
+
+
+def normalize_dossier(dossier):
+    """Omit only well-formed optional factual findings without evidence."""
+    # Check the original shape first so normalization cannot hide malformed data.
+    _shape(dossier, DOSSIER_SCHEMA)
+    canonical = copy.deepcopy(dossier)
+    warnings = []
+    for section in SECTIONS:
+        canonical[section] = []
+        for index, finding in enumerate(dossier[section]):
+            if finding['kind'] in ('source_reported', 'observed') and finding['evidence_ids'] == []:
+                warnings.append(f'Omitted unsupported factual finding: {section}[{index}]; '
+                    'empty evidence_ids (original finding retained in assembly.json)')
+            else:
+                canonical[section].append(copy.deepcopy(finding))
+    return canonical, warnings
 
 
 def failure_code(exc):
@@ -170,10 +188,23 @@ class Pipeline:
         if validation['schema_errors']:
             raise ValueError('invalid_hybrid_dossier')
         citations = [dict(url=s['url']) for s in sources]
-        dossier, evidence, warnings = validate_dossier(copy.deepcopy(dossier), citations, research.now())
+        try:
+            dossier, normalization_warnings = normalize_dossier(dossier)
+            # Original claim/passages remain tied to the original assembly. The
+            # canonical dossier retains evidence_ids on every surviving finding.
+            self.save('normalized-assembly', dict(dossier=dossier, warnings=normalization_warnings))
+            dossier, evidence, warnings = validate_dossier(dossier, citations, research.now())
+        except DossierValidationError as exc:
+            diagnostic = artifact(research.encoded(dossier), candidate=dossier,
+                citations=citations, text_origin='hybrid_assembly')
+            # Validator errors contain fixed messages and schema paths, never
+            # provider payloads, offending values or arbitrary exception text.
+            diagnostic.update(stage='dossier_validation', errors=exc.errors)
+            self.save('validation-diagnostic', diagnostic)
+            raise
         if any(research_source_restricted(e['url']) for e in evidence):
             raise ValueError('restricted_hybrid_evidence')
-        return dossier, evidence, citations, warnings + validation['warnings']
+        return dossier, evidence, citations, warnings + validation['warnings'] + normalization_warnings
 
 
 def execute(database, oid, campaign, *, expected_run=0, completion_transport=None, exa_transport=None):
@@ -212,12 +243,15 @@ def execute(database, oid, campaign, *, expected_run=0, completion_transport=Non
                     VALUES(?,?,'openrouter',?,?,1,?,?,?,?,'running',.25)''', (oid,campaign,client.settings.model,VERSION,
                     research.encoded(config),digest(config),research.input_fingerprint(db,oid),v.now())).lastrowid
             artifacts = {}
+            diagnostics = dict(strategy=VERSION, artifacts=artifacts)
             def save(name, value):
                 path = root / (name + '.json')
                 v.write_json(path, value)
                 artifacts[str(path)] = digest(value)
+                if name == 'validation-diagnostic':
+                    diagnostics['validation'] = value
                 with db:
-                    db.execute('UPDATE research_runs SET diagnostics_json=? WHERE run_id=?', (research.encoded(dict(strategy=VERSION, artifacts=artifacts)),run_id))
+                    db.execute('UPDATE research_runs SET diagnostics_json=? WHERE run_id=?', (research.encoded(diagnostics),run_id))
                 preparation.checkpoint(db,pid)
             def before_dispatch(reservation):
                 authorized(db,oid,campaign)

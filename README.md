@@ -729,6 +729,15 @@ headcounts or other optional intelligence do not force escalation. Failed
 acquisition with a known settled response and no usable pages uses fallback;
 unknown charges or systemic failures stop execution, preserving available output.
 
+Before production validation, hybrid research omits optional `observed` or
+`source_reported` findings with empty evidence IDs and records a quality warning
+with the original section and index. Original analysis and `assembly.json` remain
+intact; `normalized-assembly.json` retains the canonical candidate. Required
+identity/summary fields, malformed data and unknown references still fail
+validation. Production validation failures retain a bounded `validation-diagnostic.json`
+and show the specific validator error in the hybrid workspace. These artifacts use
+the existing fingerprints and integrity checks.
+
 Runs use the existing `research_runs` dossier/evidence/metrics storage with prompt
 version `hybrid-research-3.3`, plus existing preparation reservation journals and
 private artifacts under `<database>.preparation/<attempt>/`. Each paid call reserves
