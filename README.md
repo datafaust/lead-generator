@@ -701,10 +701,11 @@ paid run, and inspect its status, dossier, route, sources, limitations, publishe
 contact candidates, per-call costs/tokens/timing and retained execution artifacts.
 The prospect picker searches names within the selected campaign after a short
 pause, showing up to 20 matches with organization IDs. Select a match with the
-mouse or arrow keys and Enter, then choose **Inspect prospect** to load its history.
-Editing the name clears the selection; changing campaigns resets the picker.
+mouse or arrow keys and Enter to load its history automatically. No prospect is
+selected on initial load or campaign change. Editing the search disables the previous
+paid authorization controls until a selected prospect’s workspace loads.
 Search and selection are local and never start paid research.
-History links preserve previous runs; **Explicitly rerun research** creates a new
+History links preserve previous runs; **Rerun hybrid research for …** creates a new
 run and rejects stale forms. Reload the workspace to inspect a running request.
 Execution uses the existing synchronous production request model and shared lock;
 there is no automatic retry or additional worker service.

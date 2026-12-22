@@ -51,9 +51,8 @@ def register(app):
                 campaign = campaigns[0] if campaigns else ''
             sql = """SELECT o.organization_id,o.name FROM organizations o
                 JOIN campaign_memberships m USING(organization_id) WHERE m.campaign_id=?"""
-            prospect = db.execute(sql + (' AND o.organization_id=?' if oid is not None else
-                ' ORDER BY o.name,o.organization_id LIMIT 1'),
-                (campaign, oid) if oid is not None else (campaign,)).fetchone()
+            prospect = db.execute(sql + ' AND o.organization_id=?',
+                (campaign, oid)).fetchone() if oid is not None else None
             if oid is not None and prospect is None:
                 abort(404)
             oid = prospect['organization_id'] if prospect else None

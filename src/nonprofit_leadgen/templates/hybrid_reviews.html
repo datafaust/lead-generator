@@ -16,15 +16,15 @@
        aria-controls="prospect-results" aria-describedby="prospect-status" autocomplete="off" maxlength="100"
        value="{{ (prospect.name ~ ' (#' ~ oid ~ ')') if prospect else '' }}">
 <ul id="prospect-results" role="listbox" aria-label="Matching prospects" hidden></ul>
-<p id="prospect-status" role="status">{{ 'Prospect selected. Inspect to load its research.' if prospect else 'Type a prospect name to search this campaign.' }}</p>
+<p id="prospect-status" role="status">{{ 'Prospect loaded. Select another prospect to inspect its research.' if prospect else 'Type a prospect name to search this campaign.' }}</p>
 <button id="inspect-prospect" {% if not oid %}disabled{% endif %}>Inspect prospect</button>
 <noscript>Enable JavaScript to search prospects. Direct prospect and run links still work.</noscript>
 </form>
 {% if oid %}
-<form method="post" action="{{ url_for('hybrid_start') }}">
+<form method="post" id="paid-research" action="{{ url_for('hybrid_start') }}">
 <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="campaign" value="{{ campaign }}"><input type="hidden" name="organization_id" value="{{ oid }}"><input type="hidden" name="expected_run" value="{{ latest }}">
 <p>Up to 4 website pages and 4 external searches; no provider retries. $0.25 run allowance within the cumulative hybrid spending ceiling (${{ hybrid_batch_budget }}). Reservations are estimates, not provider hard caps. Execution runs in this request; reload to inspect status if the connection ends.</p>
-<label><input type="checkbox" name="authorize_paid" value="yes" required> I authorize this bounded paid research run.</label><button>{{ 'Explicitly rerun research' if runs else 'Run hybrid research' }}</button>
+<label><input type="checkbox" name="authorize_paid" value="yes" required> I authorize this bounded paid research run.</label><button>{{ 'Rerun hybrid research for ' if runs else 'Run hybrid research for ' }}{{ prospect.name }} (#{{ oid }})</button>
 </form>
 {% endif %}
 <h2>Hybrid research history</h2>
