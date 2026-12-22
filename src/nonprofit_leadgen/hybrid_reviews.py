@@ -10,10 +10,39 @@ from .config import hybrid_batch_budget
 from .research import encoded
 from .research_schema import SECTIONS, safe_url
 from .research_identity import digest
-from .storage import connect
 from .migrations import read_only
 from .web import MAX_QUERY_LENGTH, _like_pattern
 from .verification import load_json
+from . import hybrid_evidence as h
+
+
+def retained_artifact(database, row, name):
+    """Read only a manifest-bound artifact, using the existing artifact boundary."""
+    config = json.loads(row['configuration_json'])
+    root = Path(str(database) + '.preparation') / str(config['preparation_run_id'])
+    manifest = json.loads(row['diagnostics_json'] or '{}').get('artifacts', {})
+    path = root / name
+    if str(path) not in manifest or path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
+        raise FileNotFoundError('retained_artifact_unavailable')
+    artifact = load_json(path)
+    if digest(artifact) != manifest[str(path)]:
+        raise ValueError('retained_artifact_integrity_mismatch')
+    return artifact
+
+
+def contact_preview(database, row):
+    """Derive contacts from original evidence without writes or provider access."""
+    organization = retained_artifact(database, row, 'organization.json')
+    evidence = retained_artifact(database, row, 'evidence.json')
+    eligible, _ = h.relevance_scope(evidence['sources'], organization)
+    candidates = h.extract(eligible, h.host(organization.get('website', '')), organization)
+    for contact in candidates['professional_contacts']:
+        contact['publications'] = [dict(source_id=c['source_id'], url=s['url'], context=c['context'])
+            for c in candidates['email_candidates'] for s in eligible
+            if c['email']==contact['email'] and c['source_id'] in contact['evidence_ids'] and s['source_id']==c['source_id']]
+    return dict(version='hybrid-contact-preview-1',
+        professional_contacts=candidates['professional_contacts'],
+        review_candidates=candidates['review_candidates'])
 
 
 def register(app):
@@ -45,7 +74,7 @@ def register(app):
         campaign = request.args.get('campaign', 'business_paid')
         oid = request.args.get('organization_id')
         selected = request.args.get('run_id', type=int)
-        with closing(connect(app.config['LEAD_DB_PATH'])) as db:
+        with closing(read_only(app.config['LEAD_DB_PATH'])) as db:
             campaigns = [r[0] for r in db.execute('SELECT DISTINCT campaign_id FROM campaigns')]
             if campaign not in campaigns:
                 campaign = campaigns[0] if campaigns else ''
@@ -67,6 +96,10 @@ def register(app):
                 for field in ('dossier','evidence','citations','warnings','metrics'):
                     run[field] = json.loads(run[field + '_json'] or 'null')
                 run['diagnostics'] = diagnostic.get('validation')
+                try:
+                    run['contact_preview'] = contact_preview(app.config['LEAD_DB_PATH'], run)
+                except (OSError, ValueError, KeyError, TypeError):
+                    run['contact_preview_error'] = 'Contact preview unavailable: retained artifacts missing, invalid or integrity check failed.'
         return render_template('hybrid_reviews.html', campaigns=campaigns, campaign=campaign,
             prospect=prospect, oid=oid, runs=runs, research_run=run, research_runs=[run] if run else [],
             research_sections=SECTIONS, safe_research_url=safe_url, artifacts=artifacts,
@@ -90,20 +123,26 @@ def register(app):
 
     @app.get('/reviews2/runs/<int:run_id>/artifacts/<name>')
     def hybrid_artifact(run_id, name):
-        with closing(connect(app.config['LEAD_DB_PATH'])) as db:
+        with closing(read_only(app.config['LEAD_DB_PATH'])) as db:
             row = db.execute('SELECT * FROM research_runs WHERE run_id=? AND prompt_version=?',(run_id,hybrid.VERSION)).fetchone()
             if not row:
                 abort(404)
-            config = json.loads(row['configuration_json'])
-            root = Path(str(app.config['LEAD_DB_PATH']) + '.preparation') / str(config['preparation_run_id'])
-            manifest = json.loads(row['diagnostics_json'] or '{}').get('artifacts',{})
-            path = root / name
-            if str(path) not in manifest or path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
-                abort(404)
             try:
-                artifact = load_json(path)
-                if digest(artifact) != manifest[str(path)]:
-                    abort(409)
-            except (OSError,ValueError):
+                artifact = retained_artifact(app.config['LEAD_DB_PATH'], row, name)
+            except FileNotFoundError:
+                abort(404)
+            except (OSError,ValueError,KeyError,TypeError):
                 abort(409)
         return Response(encoded(artifact),mimetype='application/json',headers={'X-Content-Type-Options':'nosniff'})
+
+    @app.get('/reviews2/runs/<int:run_id>/contacts')
+    def hybrid_contacts(run_id):
+        with closing(read_only(app.config['LEAD_DB_PATH'])) as db:
+            row = db.execute('SELECT * FROM research_runs WHERE run_id=? AND prompt_version=?', (run_id, hybrid.VERSION)).fetchone()
+            if not row:
+                abort(404)
+            try:
+                preview = contact_preview(app.config['LEAD_DB_PATH'], row)
+            except (OSError, ValueError, KeyError, TypeError):
+                abort(409, 'Retained contact evidence unavailable or invalid')
+        return Response(encoded(preview), mimetype='application/json', headers={'X-Content-Type-Options':'nosniff'})

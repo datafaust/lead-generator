@@ -1,3 +1,24 @@
+## Hybrid published contact retention — issue #76 (2026-12-22)
+
+Hybrid extraction preserves same-domain contacts and adds deduplicated, explicitly
+published alternate-domain/public-provider observations with local target contact
+attribution, review reasons and exact provenance. These remain separate from
+individual association and approval; original source classification, canonical
+websites and uncertain identity remain unchanged. `/reviews2` renders a read-only,
+manifest-checked contact preview beside the original dossier, including historical
+artifacts; `/reviews2/runs/<run_id>/contacts` provides local JSON recovery without
+provider calls, run creation or changes to historical research/accounting.
+README documents the exact inspection paths for pilot runs 32, 35 and 36.
+Synthetic offline regressions cover the pilot equivalents, unrelated/publisher
+emails, placeholders, unsupported individual associations and unchanged historical
+records/files. Actual private production artifacts are unavailable in the checkout;
+ambiguous publication context deliberately requires manual inspection. No paid
+research, migrations, deployment or new dependencies.
+Validation: focused hybrid tests 75 passed; full offline suite 1,735 passed,
+18 private-artifact skips and one existing pytest deprecation warning. Lock,
+dependency and whitespace checks passed. Docker build/smoke checks unavailable
+because the local Docker daemon socket is absent.
+
 ## Configurable hybrid spending ceiling — issue #68 (2026-12-21)
 
 `LEAD_GENERATOR_HYBRID_BATCH_BUDGET` sets the absolute hybrid cumulative ceiling
