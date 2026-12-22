@@ -21,12 +21,13 @@ TEXT = 'Synthetic business provides specialized tax services with a secure docum
 
 
 class CompletionTransport:
-    def __init__(self, decision='sufficient', *, broken_analysis=False, unknown_cost=False, analysis_edit=None):
+    def __init__(self, decision='sufficient', *, broken_analysis=False, unknown_cost=False, analysis_edit=None, assessment_edit=None):
         self.calls = []
         self.decision = decision
         self.broken_analysis = broken_analysis
         self.unknown_cost = unknown_cost
         self.analysis_edit = analysis_edit
+        self.assessment_edit = assessment_edit
 
     def _request(self, method, path, key, settings, payload):
         assert method == 'POST' and path == '/chat/completions'
@@ -37,7 +38,9 @@ class CompletionTransport:
         schema = payload['response_format']['json_schema']['schema']
         if 'pages' in data:
             output = dict(decision=self.decision, identity='supported', reason='Distinct public workflow',
-                observations=[dict(url='https://example.org', quote=TEXT[:90], fact='Document portal')],gaps=['Services context'] if self.decision=='insufficient' else [])
+                observations=[dict(url='https://example.org', quote=TEXT[:90], fact='Document portal', kind='digital_feature')],gaps=['Services context'] if self.decision=='insufficient' else [])
+            if self.assessment_edit:
+                self.assessment_edit(output)
             if self.decision == 'invalid':
                 output = dict(decision='other')
         elif 'search_count' in data:
@@ -904,3 +907,120 @@ def test_optional_retained_business_details_support_attribution(detail,text,reas
     candidate, = result['review_candidates']
     assert reason in candidate['publications'][0]['attribution']['reason_codes']
     assert candidate['status'] == 'unverified_review_required'
+
+
+CONTACT_ONLY = '''Contact Forms – AH LAW FIRM PLLC
+- ahlawny@aol.com
+- 16413 Hillside Ave, Jamaica, NY-11432, USA
+- +(347) 720-3394
+- Contact Us
+# Contact Forms
+#### Contact Us Default
++(347) 720-3394 (+13477203394)
+164-13 Hillside Avenue, Jamaica,
+New York 11432, United States America.
+ahlawny@aol.com, support@ahlawny.com,
+FAX - 347-720-3394 (555-123-4567)'''
+
+
+@pytest.mark.parametrize('text,kind,fact,expected', [
+    ('Call, walk in, or self schedule your appointment online in real time.',
+     'digital_feature', 'Self schedule appointments online in real time', True),
+    ('The 1 - 20 Unit Building Specialists', 'specialty', 'Unit building specialists', True),
+    ('Use this form to request an appointment with us.',
+     'operational_workflow', 'Request an appointment using a form', True),
+    ('The link will direct you to our secure payment portal.',
+     'digital_feature', 'Secure payment portal', True),
+    ('Patients authorize online payment; payment rules differ for insured patients.',
+     'operational_workflow', 'Online payment rules differ for insured patients', True),
+    (CONTACT_ONLY, 'contact', 'Actual Run 38 observations', False),
+    (CONTACT_ONLY, 'operational_workflow', 'Public contact email addresses are listed', False),
+    ('Contact Us Default Contact Forms', 'digital_feature', 'Contact forms', False),
+    ('164-13 Hillside Avenue, Jamaica, NY 11432', 'customer_segment', 'Office in Jamaica', False),
+    ('Organization name is AH Law Firm PLLC.', 'specific_service', 'AH Law Firm PLLC', False),
+    ('We are a law firm.', 'generic_industry', 'Law firm', False),
+    ('Excellent service, trusted professionals, five star reviews.',
+     'generic_marketing', 'Excellent trusted service', False),
+    ('Excellent service, trusted professionals, five star reviews.',
+     'specialty', 'Excellent trusted service', False),
+    ('Rated 4.9 stars from 100 reviews.', 'rating', 'Rated 4.9 stars', False),
+    ('We could automate document intake.', 'operational_workflow', 'Document intake automation', False),
+    ('Use this form to request an appointment with us.',
+     'operational_workflow', 'We should automate appointment requests', False),
+    ('Use this form to request an appointment with us.',
+     'digital_feature', 'Secure payment portal', False),
+    ('The link will direct you to our secure payment portal.',
+     'operational_workflow', 'Document automation portal', False),
+])
+def test_meaningful_evidence_routes(prospect, monkeypatch, text, kind, fact, expected):
+    path, oid = prospect
+    monkeypatch.setattr(f'{__name__}.TEXT', text)
+    with closing(connect(path)) as db:
+        db.execute("UPDATE organizations SET name='AH Law Firm PLLC', city='Jamaica', state='NY' WHERE organization_id=?", (oid,))
+        db.commit()
+    def edit(output):
+        output['observations'] = [dict(kind=kind, url='https://example.org', quote=text, fact=fact)]
+        if text == CONTACT_ONLY:
+            output['observations'] = [dict(url='https://example.org', quote=quote, fact=claim,
+                kind=category if kind == 'contact' else kind) for category, quote, claim in [
+                    ('identity', 'Contact Forms – AH LAW FIRM PLLC', 'Organization name is AH Law Firm PLLC.'),
+                    ('location', '164-13 Hillside Avenue, Jamaica,\nNew York 11432, United States America.',
+                     'Physical office address in Jamaica, NY 11432.'),
+                    ('contact', 'ahlawny@aol.com, support@ahlawny.com,', 'Public contact email addresses are listed.'),
+                ]]
+
+    llm, exa = CompletionTransport(assessment_edit=edit), ExaTransport()
+    rid = hybrid.execute(path, oid, 'business_paid', completion_transport=llm, exa_transport=exa)
+    with closing(connect(path)) as db:
+        row = dict(db.execute('SELECT * FROM research_runs WHERE run_id=?', (rid,)).fetchone())
+    assert row['status'] == 'completed', row
+    metrics = json.loads(row['metrics_json'])
+    assert metrics['research_route'] == ('website_only' if expected else 'website_plus_targeted')
+    assert metrics['search_calls'] == (0 if expected else 2)
+    assert len(llm.calls) == (2 if expected else 3)  # Assessment, optional planner, analysis only.
+    manifest = json.loads(row['diagnostics_json'])['artifacts']
+    saved = {Path(p).name: json.loads(Path(p).read_text()) for p in manifest}
+    assessment = saved['assessment.json']
+    assert assessment['model_decision'] == 'sufficient'
+    assert assessment['decision'] == ('sufficient' if expected else 'insufficient')
+    assert assessment['override_reasons'] == ([] if expected else ['no_meaningful_qualifying_observation'])
+    assert json.loads(saved['assessment-output.json']['text'])['decision'] == 'sufficient'
+
+
+@pytest.mark.parametrize('case,searches,reason', [
+    ('missing_kind', 4, None), ('invalid_kind', 4, None),
+    ('uncertain_identity', 2, 'identity_not_supported'),
+    ('removed_quote', 2, 'no_meaningful_qualifying_observation'),
+    ('unknown_url', 2, 'no_meaningful_qualifying_observation'),
+    ('short_quote', 2, 'no_meaningful_qualifying_observation'),
+    ('empty_fact', 2, 'no_meaningful_qualifying_observation'),
+    ('insufficient', 2, None), ('normalized_quote', 0, None),
+])
+def test_assessment_schema_and_evidence_validation(prospect, case, searches, reason):
+    path, oid = prospect
+    def edit(output):
+        observation = output['observations'][0]
+        if case == 'missing_kind': observation.pop('kind')
+        if case == 'invalid_kind': observation['kind'] = 'invented'
+        if case == 'uncertain_identity': output['identity'] = 'uncertain'
+        if case == 'removed_quote': observation['quote'] = 'An invented secure payment portal'
+        if case == 'unknown_url': observation['url'] = 'https://example.org/unknown'
+        if case == 'short_quote': observation['quote'] = 'portal'
+        if case == 'empty_fact': observation['fact'] = ' '
+        if case == 'normalized_quote': observation['quote'] = observation['quote'].upper().replace(' ', '  ')
+        if case in ('removed_quote', 'unknown_url', 'short_quote', 'empty_fact'):
+            output['observations'].append(dict(kind='contact', url='https://example.org',
+                quote='Contact info@example.org for business inquiries.', fact='Contact email listed'))
+    llm = CompletionTransport('insufficient' if case == 'insufficient' else 'sufficient', assessment_edit=edit)
+    exa = ExaTransport()
+    rid = hybrid.execute(path, oid, 'business_paid', completion_transport=llm, exa_transport=exa)
+    with closing(connect(path)) as db:
+        row = dict(db.execute('SELECT * FROM research_runs WHERE run_id=?', (rid,)).fetchone())
+    assert row['status'] == 'completed', row
+    assert json.loads(row['metrics_json'])['search_calls'] == searches
+    manifest = json.loads(row['diagnostics_json'])['artifacts']
+    assessment = next(json.loads(Path(p).read_text()) for p in manifest if Path(p).name == 'assessment.json')
+    if reason:
+        assert reason in assessment['override_reasons']
+    if case in ('missing_kind', 'invalid_kind'):
+        assert assessment['status'] == 'invalid'

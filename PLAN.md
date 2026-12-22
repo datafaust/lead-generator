@@ -1,3 +1,20 @@
+## Meaningful hybrid website evidence — issue #80 (2026-12-22)
+
+New website assessments require observation categories. Supported identity plus
+surviving qualifying business intelligence is necessary for website-only routing;
+a local lexical guard rejects obvious contact boilerplate, metadata and speculative
+recommendations even when mislabeled. Raw completion artifacts remain unchanged;
+assessment.json retains the model/effective decisions and override reasons.
+Existing 0/2/4 search budgets, providers, contacts, historical artifacts and reviews
+remain unchanged. No additional calls, dependencies, migration or paid evaluation.
+Offline fixtures exercise the supplied Run 38 contact excerpt, positive Runs
+31/32/34/40 equivalents, invalid schemas and quotes, uncertain identity and
+insufficient decisions. These checks establish deterministic behavior only;
+post-deployment model judgment still requires an authorized live evaluation.
+Validation: focused hybrid suite 125 passed; full offline suite 1,785 passed,
+18 expected private-artifact skips and one existing pytest deprecation warning.
+Lockfile, installed dependency compatibility and whitespace checks passed.
+
 ## Hybrid publication attribution — issue #78 (2026-12-22)
 
 Replace the mandatory Email-label gate with explicit attribution decisions using

@@ -120,19 +120,31 @@ class Pipeline:
                 identity=dict(type='string', enum=['supported','uncertain']),
                 reason=dict(type='string', maxLength=1000),
                 observations=dict(type='array', maxItems=3, items=dict(type='object', properties={
-                    k:dict(type='string', maxLength=500 if k != 'url' else 2048) for k in ('url','quote','fact')},
-                    required=['url','quote','fact'], additionalProperties=False)),
+                    **{k:dict(type='string', maxLength=500 if k != 'url' else 2048) for k in ('url','quote','fact')},
+                    'kind':dict(type='string', enum=list(h.WEBSITE_KINDS))},
+                    required=['kind','url','quote','fact'], additionalProperties=False)),
                 gaps=dict(type='array', maxItems=3, items=dict(type='string', maxLength=300))),
                 required=['decision','identity','reason','observations','gaps'], additionalProperties=False)
             try:
                 assessment = self.chat('assessment', h.WEBSITE_GATE, dict(organization=organization, pages=pages), schema)
+                assessment['model_decision'] = assessment['decision']
                 by_url = {p['url']: '\n'.join(p['highlights']) for p in pages}
                 observations = [o for o in assessment['observations'] if o['url'] in by_url
                     and 15 <= len(o['quote'].strip()) <= 500 and o['fact'].strip()
                     and h.norm(o['quote'].strip()) in h.norm(by_url[o['url']])]
                 assessment['observations'] = observations
-                if not observations or assessment['identity'] != 'supported':
+                reasons = []
+                if not observations:
+                    reasons.append('no_valid_observations')
+                if assessment['identity'] != 'supported':
+                    reasons.append('identity_not_supported')
+                if not any(h.meaningful_website_observation(o, organization) for o in observations):
+                    reasons.append('no_meaningful_qualifying_observation')
+                if assessment['decision'] == 'sufficient' and reasons:
                     assessment['decision'] = 'insufficient'
+                    assessment['override_reasons'] = reasons
+                else:
+                    assessment['override_reasons'] = []
                 assessment['status'] = 'assessed'
             except v.SemanticFailure as exc:
                 # Only a settled content rejection can fall back. Unknown charges stop.
