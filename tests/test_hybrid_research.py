@@ -1,6 +1,10 @@
 """Offline end-to-end V3.3 routing, canonical storage, accounting and workspace."""
 import copy
 import json
+import shutil
+import subprocess
+from html.parser import HTMLParser
+from pathlib import Path
 from contextlib import closing
 
 import pytest
@@ -325,7 +329,7 @@ def test_changed_ceiling_preserves_history_and_counts_prior_charges(prospect, mo
         hybrid.execute(path, oid, 'business_paid', expected_run=rid, completion_transport=llm, exa_transport=exa)
     assert (len(llm.calls), len(exa.calls)) == calls
     monkeypatch.setenv('LEAD_GENERATOR_HYBRID_BATCH_BUDGET', new_budget)
-    response = create_app(path).test_client().get('/reviews2')
+    response = create_app(path).test_client().get('/reviews2', query_string=dict(organization_id=oid))
     assert response.status_code == 200
     assert f'cumulative hybrid spending ceiling (${float(new_budget):.2f})'.encode() in response.data
     second = hybrid.execute(path, oid, 'business_paid', expected_run=rid, completion_transport=llm, exa_transport=exa)
@@ -345,10 +349,10 @@ def test_changed_ceiling_preserves_history_and_counts_prior_charges(prospect, mo
 
 @pytest.mark.parametrize('value,display', [(None, '0.50'), ('1.25', '1.25'), ('.249', '0.249')])
 def test_workspace_displays_effective_ceiling(prospect, monkeypatch, value, display):
-    path, _ = prospect
+    path, oid = prospect
     if value is not None:
         monkeypatch.setenv('LEAD_GENERATOR_HYBRID_BATCH_BUDGET', value)
-    response = create_app(path).test_client().get('/reviews2')
+    response = create_app(path).test_client().get('/reviews2', query_string=dict(organization_id=oid))
     assert response.status_code == 200
     assert f'cumulative hybrid spending ceiling (${display})'.encode() in response.data
 
@@ -397,15 +401,111 @@ def test_prospect_lookup_matching_isolation_and_safe_names(prospect, monkeypatch
 
 
 def test_workspace_default_and_empty_campaign(prospect):
-    path, oid = prospect
+    path, _ = prospect
     with closing(connect(path)) as db:
         first = add(db, name='A first prospect')
         db.commit()
     client = create_app(path).test_client()
-    assert f'id="prospect-id" value="{first}"'.encode() in client.get('/reviews2').data
-    assert f'id="prospect-id" value="{first}"'.encode() in client.get('/reviews2?campaign=missing').data
+    for url in ('/reviews2', '/reviews2?campaign=missing', '/reviews2?campaign=business_paid'):
+        page = client.get(url)
+        assert page.status_code == 200
+        assert b'id="prospect-id" value=""' in page.data
+        assert b'authorize_paid' not in page.data
+        assert b'id="paid-research"' not in page.data
+    explicit = client.get('/reviews2', query_string=dict(organization_id=first))
+    assert f'id="prospect-id" value="{first}"'.encode() in explicit.data
+    assert f'Run hybrid research for A first prospect (#{first})'.encode() in explicit.data
     empty = client.get('/reviews2?campaign=nonprofit_paid')
     assert empty.status_code == 200
     assert b'id="prospect-id" value=""' in empty.data
     assert b'Type a prospect name' in empty.data
     assert b'authorize_paid' not in empty.data
+
+
+class WorkspaceForms(HTMLParser):
+    """Pass rendered controls to the JS harness and inspect actual POST fields."""
+    def __init__(self, response):
+        super().__init__()
+        self.nodes = []
+        self.forms = []
+        self.current = None
+        self.feed(response.get_data(as_text=True))
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if 'id' in attrs:
+            self.nodes.append(attrs)
+        if tag == 'form':
+            self.current = dict(attrs, controls=[])
+            self.forms.append(self.current)
+        elif tag in ('input', 'select', 'button') and self.current is not None:
+            self.current['controls'].append(attrs)
+
+    def handle_endtag(self, tag):
+        if tag == 'form':
+            self.current = None
+
+    def paid_fields(self):
+        paid = next(form for form in self.forms if form.get('id') == 'paid-research')
+        return {control['name']: control.get('value', '') for control in paid['controls']
+                if 'name' in control}
+
+
+@pytest.mark.parametrize('mode', ['mouse', 'keyboard', 'edit', 'campaign', 'campaign-submit'])
+def test_picker_selection_and_stale_paid_form(prospect, monkeypatch, mode):
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('Node.js is required for the dependency-free picker regression harness')
+    path, a = prospect
+    with closing(connect(path)) as db:
+        b = add(db, name='Synthetic business', street_address='2 Example St')
+        # Distinct synthetic histories catch accidentally carrying A's expected_run to B.
+        history = {}
+        for oid in (a, b):
+            history[oid] = db.execute('''INSERT INTO research_runs
+                (organization_id,campaign_id,backend,model,prompt_version,schema_version,
+                 configuration_json,configuration_fingerprint,input_fingerprint,started_at,status,reserved_cost)
+                VALUES (?,'business_paid','synthetic','synthetic',?,1,'{}','synthetic','synthetic',
+                        '2026-12-22','incomplete',0)''', (oid, hybrid.VERSION)).lastrowid
+        db.commit()
+    calls = []
+
+    def execute(db_path, oid, campaign, *, expected_run):
+        calls.append((db_path, oid, campaign, expected_run))
+        return history[oid]
+
+    monkeypatch.setattr(hybrid, 'execute', execute)
+    app = create_app(path)
+    client = app.test_client()
+    page_a = client.get('/reviews2', query_string=dict(organization_id=a))
+    assert page_a.status_code == 200
+    parsed = WorkspaceForms(page_a)
+    assert parsed.paid_fields()['organization_id'] == a
+    assert parsed.paid_fields()['expected_run'] == str(history[a])
+    lookup = client.get('/reviews2/prospects', query_string=dict(campaign='business_paid', q='Synthetic'))
+    by_id = {p['organization_id']: p for p in lookup.json['prospects']}
+    result = subprocess.run([node, 'tests/hybrid_picker_test.cjs'], input=json.dumps(dict(
+        nodes=parsed.nodes, forms=parsed.forms, prospects=[by_id[a], by_id[b]], mode=mode)),
+        capture_output=True, text=True, timeout=10, cwd=Path(__file__).resolve().parents[1])
+    assert result.returncode == 0, result.stderr
+    assert calls == [], 'Search and selection must not execute research'
+    if mode not in ('mouse', 'keyboard'):
+        return
+    [selection] = json.loads(result.stdout)
+    page_b = client.get('/reviews2', query_string=selection)
+    assert page_b.status_code == 200
+    assert f'Rerun hybrid research for Synthetic business (#{b})'.encode() in page_b.data
+    fields = WorkspaceForms(page_b).paid_fields()
+    assert fields['organization_id'] == b
+    assert fields['expected_run'] == str(history[b])
+    assert history[a] != history[b]
+    assert f'organization_id={b}&amp;run_id={history[b]}'.encode() in page_b.data
+    assert client.get('/reviews2', query_string=dict(selection, run_id=history[b])).status_code == 200
+    assert client.get('/reviews2', query_string=dict(selection, run_id=history[a])).status_code == 404
+    assert calls == [], 'Inspection and history navigation must not execute research'
+    fields.pop('authorize_paid')
+    assert client.post('/reviews2/research', data=fields).status_code == 400
+    assert calls == []
+    fields['authorize_paid'] = 'yes'
+    assert client.post('/reviews2/research', data=fields).status_code == 303
+    assert calls == [(path, b, 'business_paid', history[b])]

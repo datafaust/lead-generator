@@ -6,6 +6,22 @@
   const results = document.getElementById('prospect-results');
   const status = document.getElementById('prospect-status');
   const inspect = document.getElementById('inspect-prospect');
+  const paidForm = document.getElementById('paid-research');
+  let paidStale = false;
+
+  function invalidatePaid() {
+    paidStale = true;
+    if (!paidForm) return;
+    Array.from(paidForm.elements).forEach(control => {
+      if (control.type === 'checkbox') control.checked = false;
+      control.disabled = true;
+    });
+  }
+
+  paidForm?.addEventListener('submit', event => {
+    if (paidStale) event.preventDefault();
+  });
+
   let timer, controller, revision = 0, matches = [], active = -1;
 
   function close() {
@@ -25,11 +41,13 @@
   function choose(index) {
     const match = matches[index];
     if (!match) return;
+    invalidatePaid();
     cancel();
     input.value = `${match.name} (#${match.organization_id})`;
     selected.value = match.organization_id;
     inspect.disabled = false;
-    status.textContent = 'Prospect selected. Inspect to load its research.';
+    status.textContent = 'Loading selected prospect…';
+    form.requestSubmit();
   }
 
   function highlight(index) {
@@ -42,6 +60,7 @@
   }
 
   input.addEventListener('input', () => {
+    invalidatePaid();
     cancel();
     selected.value = '';
     inspect.disabled = true;
@@ -79,7 +98,7 @@
         results.hidden = !matches.length;
         input.setAttribute('aria-expanded', String(!!matches.length));
         status.textContent = matches.length
-          ? `${matches.length} matches (up to 20). Use arrow keys and Enter to select, then Inspect prospect.`
+          ? `${matches.length} matches (up to 20). Use arrow keys and Enter to load a prospect.`
           : 'No matching prospects in this campaign.';
       } catch (error) {
         if (current !== revision || error.name === 'AbortError') return;
@@ -104,13 +123,16 @@
   });
   input.addEventListener('blur', cancel);
   form.addEventListener('submit', event => {
+    invalidatePaid();
     if (!selected.value) {
       event.preventDefault();
       status.textContent = 'Select a matching prospect before inspecting.';
     }
   });
   const campaign = document.querySelector('select[name="campaign"]');
+  campaign.form.addEventListener('submit', invalidatePaid);
   campaign.addEventListener('change', () => {
+    invalidatePaid();
     cancel();
     selected.value = '';
     input.value = '';
