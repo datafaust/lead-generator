@@ -65,6 +65,30 @@ def normalize(retrieval):
                 if isinstance(h,str) and h and h not in s['excerpts']: s['excerpts'].append(h)
     return list(sources.values())
 
+def business_name(organization):
+    name = re.sub(r'\s+(?:incorporated|inc|llc|ltd|corporation|corp|pllc|llp)\.?$', '', organization.get('name', ''), flags=re.I)
+    return re.findall(r'\w+', name.casefold())
+
+
+def business_domain(url, organization):
+    """Name/domain similarity supports review, never official ownership."""
+    name = ''.join(business_name(organization))
+    site = re.sub(r'[^a-z0-9]', '', host(url).split('.')[0])
+    return len(name) >= 6 and name in site
+
+
+def matching_business_details(text, organization):
+    """Optional retained public identity details; never invent missing values."""
+    signals = []
+    phone = re.sub(r'\D', '', str(organization.get('phone') or ''))
+    if len(phone)>=10 and phone in re.sub(r'\D', '', text):
+        signals.append('matching_business_phone')
+    address = norm(str(organization.get('address') or ''))
+    if len(address)>=8 and address in norm(text):
+        signals.append('matching_business_address')
+    return signals
+
+
 def relevance_scope(sources,organization):
     """Conservative eligibility heuristic, not proof of claim relevance."""
     domain=host(organization['website'])
@@ -84,8 +108,10 @@ def relevance_scope(sources,organization):
         if official(s['url'],domain): tag='official_domain'
         elif named: tag='target_name_mentioned'
         elif domain and domain_rx.search(text): tag='target_domain_mentioned'
+        elif business_domain(s['url'],organization) and source_type(s,domain)=='other': tag='possible_alternative_domain'
+        elif matching_business_details(text,organization): tag='matching_business_details'
         else: tag='unlinked_general_or_uncertain'
-        scope[sid]={'scope':tag,'eligible':tag!='unlinked_general_or_uncertain','url':s['url'],'title':s['title']}
+        scope[sid]={'scope':tag,'eligible':tag!='unlinked_general_or_uncertain','url':s['url'],'title':s['title'],'source_type':source_type(s,domain)}
         if scope[sid]['eligible']: eligible.append(s)
     return eligible,scope
 
@@ -120,59 +146,92 @@ def filter_sources(sources,budget,domain=''):
 
 PUBLIC_EMAIL_PROVIDERS = {'gmail.com','googlemail.com','aol.com','yahoo.com','hotmail.com','outlook.com','live.com','icloud.com','msn.com'}
 PLATFORM_EMAIL_DOMAINS = {'facebook.com','instagram.com','linkedin.com','houzz.com','mapquest.com','yelp.com','yellowpages.com'}
-CONTACT_LABEL = re.compile(r'\b(?:contact|email|e-mail|tel|phone|call|text)\b', re.I)
+CONTACT_LABEL = re.compile(r'\b(?:contact|emails?|e-mail|tel|phone|call|text)\b', re.I)
+
+
+def contact_attribution(source, context, email, organization):
+    """Explain local publication attribution; no score or identity verification.
+
+    A related website or target-specific title must also have a local contact
+    block. Arbitrary article prose cannot borrow ownership from the page title.
+    Explicit target-named publications can stand on their own.
+    """
+    def decision(accepted, *reasons):
+        return {'accepted': accepted, 'reason_codes': list(reasons)}
+    if not organization: return decision(False, 'missing_organization')
+    local, domain = email.rsplit('@', 1)
+    if re.search(r'\b(?:vendor|publisher|powered by|website by|directory support|platform support|example|guessed|guess|generated|suggested|unrelated)\b', context, re.I):
+        return decision(False, 'non_target_or_unpublished_context')
+    if domain in {'example.com','example.org','example.net'}:
+        return decision(False, 'example_address')
+    if any(domain==d or domain.endswith('.'+d) for d in PLATFORM_EMAIL_DOMAINS):
+        return decision(False, 'platform_mailbox')
+    kind = source_type(source, host(organization['website']))
+    if domain not in PUBLIC_EMAIL_PROVIDERS and official(source['url'],domain) and kind in {'directory','professional_bio'}:
+        return decision(False, 'publisher_mailbox')
+    if local in {'privacy','abuse','webmaster','noreply','no-reply'}:
+        return decision(False, 'restricted_mailbox')
+    words = business_name(organization)
+    if not words: return decision(False, 'missing_business_name')
+    target = re.compile(r'(?<!\w)' + r'[\W_]+'.join(map(re.escape, words)) + r'(?!\w)', re.I)
+    original = official(source['url'],host(organization['website']))
+    alternative = business_domain(source['url'],organization) and kind=='other'
+    title = bool(target.search(source['title']))
+    signals = matching_business_details(context,organization)
+    if original: signals.append('original_website')
+    if alternative: signals.append('possible_alternative_website')
+    if title: signals.append('target_specific_title')
+    if CONTACT_LABEL.search(context): signals.append('contact_label')
+    # Remove formatting and values, then inspect the text owning this mailbox.
+    # Comma-separated emails, Markdown bullets and bare phone/address fields are
+    # contact blocks even without an Email: label.
+    prefix = context[:context.casefold().find(email.casefold())]
+    if original or alternative:
+        sentence = re.split(r'(?<=[.!?])\s+', prefix)[-1]
+        if re.match(r'^Contact(?: us)?\s+(?:emails?|e-mail)\b', sentence, re.I): prefix = sentence
+        lines = prefix.splitlines()
+        # A bare mailbox list can follow business hours, payment and address
+        # fields. Do not cross a different business heading to recover it.
+        if len(lines)>1 and not lines[-1].strip(' \t-*'):
+            for line in lines[:-1]:
+                heading = line.strip(' \t-*')
+                if not heading or target.fullmatch(heading): continue
+                # Recognizable contact/address and business-hours fields can
+                # precede a bare email; unrelated prose cannot.
+                if re.match(r'^(?:[+(\d]|contact\b|emails?\b|phone\b|tel\b|fax\b|address\b|we (?:cover|accept)\b|mon\b)', heading, re.I): continue
+                return decision(False, 'ambiguous_surrounding_context')
+            prefix = lines[-1]
+    named = target.search(prefix)
+    if named and not prefix[:named.start()].strip(' \n\t-*:|'):
+        signals.append('explicit_business_name')
+        prefix = prefix[named.end():]
+        prefix = re.sub(r'^[\s.,:|;–-]*(?:inc|llc|pllc|llp)\b\.?', '', prefix, flags=re.I)
+    elif named:
+        return decision(False, 'article_mention_without_contact_ownership')
+    # A business heading or prose between the target and email breaks ownership.
+    prefix = EMAIL.sub('',prefix)
+    prefix = re.sub(r'https?://[^\s)]+', '', prefix)
+    prefix = re.sub(r'\+?\d[\d ().%+-]{5,}', '', prefix)
+    prefix = re.sub(r'\b(?:contact(?: us)?|business inquiries|emails?|e-mail|tel|phone|fax|call|text|address)(?:\s+(?:at|us))?\b', '', prefix, flags=re.I)
+    residual = prefix.strip(' \n\r\t-–*:|;,()[]')
+    if residual:
+        # Related sites may publish an explicit first-person contact sentence,
+        # e.g. SMS terms. This does not authorize arbitrary article mailboxes.
+        if not ((original or alternative) and official(source['url'],domain)
+                and re.search(r'\b(?:call|contact|email) us\b', context, re.I)):
+            return decision(False, 'ambiguous_local_ownership')
+        signals.append('site_contact_sentence')
+    else:
+        signals.append('local_contact_block')
+    if not (original or alternative or title or any(s in signals for s in
+            ('explicit_business_name','matching_business_phone','matching_business_address'))):
+        return decision(False, 'insufficient_target_attribution')
+    if kind=='directory': signals.append('target_directory_record')
+    return decision(True, *signals)
 
 
 def contact_publication(source, context, email, organization):
-    """Require local business attribution, not just source-level relevance.
-
-    This is deliberately conservative: a named contact block or a contact-only
-    excerpt under a target-specific title. It establishes publication, not identity.
-    """
-    if not organization or not CONTACT_LABEL.search(context): return False
-    if re.search(r'\b(?:vendor|powered by|website by|directory support|platform support|example|guessed|guess|suggested|unrelated)\b', context, re.I): return False
-    local, domain = email.rsplit('@', 1)
-    if any(domain==d or domain.endswith('.'+d) for d in PLATFORM_EMAIL_DOMAINS): return False
-    # Publisher/platform mailboxes and purpose-restricted channels are not the target.
-    if domain not in PUBLIC_EMAIL_PROVIDERS and official(source['url'], domain):
-        if source_type(source, host(organization['website'])) in {'directory','professional_bio'}: return False
-    if local in {'support','privacy','abuse','webmaster','noreply','no-reply'}: return False
-    name = re.sub(r'\s+(?:incorporated|inc|llc|ltd|corporation|corp|pllc|llp)\.?$', '', organization['name'], flags=re.I)
-    words = re.findall(r'\w+', name.casefold())
-    if not words: return False
-    target = re.compile(r'(?<!\w)' + r'[\W_]+'.join(map(re.escape, words)) + r'(?!\w)', re.I)
-    prefix = context[:context.casefold().find(email.casefold())]
-    # A target-named alternate site with a target-specific title may publish its
-    # contact label after a descriptive sentence. This is an association signal
-    # only; it does not reclassify the domain as first-party.
-    site_name=re.sub(r'[^a-z0-9]', '', host(source['url']).split('.')[0])
-    target_name=''.join(words)
-    if len(target_name)>=6 and target_name in site_name and target.search(source['title']):
-        sentence=re.split(r'(?<=[.!?])\s+', prefix)[-1]
-        if CONTACT_LABEL.match(sentence.strip()): prefix=sentence
-    matches = list(target.finditer(prefix))
-    # A new business heading between the target and mailbox breaks attribution.
-    tail = prefix[matches[-1].end():] if matches else prefix
-    if matches:
-        tail=re.sub(r'^[\s.,:|;–-]*(?:inc|llc|pllc|llp)\b\.?', '', tail, flags=re.I)
-    lines = [line.strip(' :|–-') for line in tail.splitlines() if line.strip(' :|–-')]
-    for line in lines:
-        if NAME.fullmatch(line) and not CONTACT_LABEL.search(line): return False
-    if not lines: return False
-    if any(not re.match(r'^(?:contact(?: us)?|email|e-mail|tel|phone|fax|call|text|address)\b|^[+\d(]', line, re.I) for line in lines[:-1]): return False
-    # The label immediately owning the mailbox cannot name a different entity.
-    # Prior phone/address fields are allowed, but arbitrary page prose is not.
-    label=re.sub(r'\b(?:phone|tel|fax)\s*:?\s*[+\d][\d ().+-]*', '', lines[-1], flags=re.I)
-    if not re.fullmatch(r'(?:(?:contact(?: us)?|business inquiries|email|e-mail|call|text)(?:\s+(?:at|us|email))?[\s:|;–-]*)+', label, re.I): return False
-    if matches:
-        if prefix[:matches[-1].start()].strip(): return False
-        # The contact must follow the name in the same local block; a mere mention
-        # elsewhere in the article does not establish mailbox ownership.
-        return bool(re.match(r'^[\s.,:|;–-]*(?:(?:inc|llc|pllc|llp)\.?[\s.,:|;–-]*)?(?:contact|email|e-mail|tel|phone|call|text)\b', tail, re.I))
-    if not target.search(source['title']): return False
-    # Title-only attribution is limited to contact fields, never arbitrary prose
-    # or another company's heading on a target-mentioned page.
-    return bool(lines) and all(re.match(r'^(?:contact(?: us)?|email|e-mail|tel|phone|fax|call|text|address)\b', line, re.I) for line in lines)
+    return contact_attribution(source, context, email, organization)['accepted']
 
 
 def extract(sources,domain,organization=None):
@@ -191,9 +250,15 @@ def extract(sources,domain,organization=None):
                 # Keep the local paragraph, without borrowing attribution from
                 # another listing or an unrelated footer on the same page.
                 boundary=excerpt.rfind('\n\n',0,m.start())
-                start=max(boundary+2 if boundary!=-1 else 0, m.start()-300)
+                start=max(boundary+2 if boundary!=-1 else 0, m.start()-1200)
+                # Retain a preceding organization-only heading across a blank
+                # line, but never import arbitrary neighboring article prose.
+                if organization and boundary!=-1:
+                    previous=excerpt[:boundary].rsplit('\n\n',1)[-1].strip(' \n\t-*:')
+                    if business_name({'name':previous})==business_name(organization):
+                        start=max(0,boundary-len(excerpt[:boundary].rsplit('\n\n',1)[-1]))
                 end=excerpt.find('\n\n',m.end())
-                context=excerpt[start:min(end if end!=-1 else len(excerpt),m.end()+120)]
+                context=excerpt[start:min(end if end!=-1 else len(excerpt),m.end()+1200)]
                 k=('email',sid,email.casefold(),context)
                 if k not in seen:
                     seen.add(k); emails.append({'email':email.lower(),'source_id':sid,
@@ -214,12 +279,12 @@ def extract(sources,domain,organization=None):
         local,d=c['email'].rsplit('@',1)
         src=by_id[c['source_id']]
         if d!=domain:
-            if not contact_publication(src,c['publication_context'],c['email'],organization):
+            attribution=contact_attribution(src,c['publication_context'],c['email'],organization)
+            c['attribution']=attribution
+            if not attribution['accepted']:
                 excluded.append(c); continue
             reasons=['Uncertain organization association']
-            site_name=re.sub(r'[^a-z0-9]', '', host(src['url']).split('.')[0])
-            target_name=re.sub(r'[^a-z0-9]', '', organization['name'].casefold())
-            alternative=(official(src['url'],d) or (len(target_name)>=6 and target_name in site_name)) and source_type(src,domain)=='other'
+            alternative=(official(src['url'],d) or business_domain(src['url'],organization)) and source_type(src,domain)=='other'
             if not official(src['url'],domain): reasons.append('Alternative website domain' if alternative else 'Third-party publication')
             if d in PUBLIC_EMAIL_PROVIDERS: reasons.append('Public email provider')
             # A website publishing its own mailbox is a stronger signal than a
@@ -231,7 +296,7 @@ def extract(sources,domain,organization=None):
             for reason in reasons:
                 if reason not in row['review_reasons']: row['review_reasons'].append(reason)
             if c['source_id'] not in row['evidence_ids']: row['evidence_ids'].append(c['source_id'])
-            publication=dict(source_id=c['source_id'],url=src['url'],source_type=source_type(src,domain),context=c['publication_context'])
+            publication=dict(source_id=c['source_id'],url=src['url'],source_type=source_type(src,domain),context=c['publication_context'],attribution=attribution)
             if publication not in row['publications']: row['publications'].append(publication)
             continue
         if local not in SHARED:

@@ -1,3 +1,23 @@
+## Hybrid publication attribution — issue #78 (2026-12-22)
+
+Replace the mandatory Email-label gate with explicit attribution decisions using
+original/possible alternative sites, target-specific titles/names and local contact
+blocks or site contact sentences. Generic SEO/terms titles, bare bullets, Markdown,
+plural labels, comma-separated mailboxes and business-hours/address context are
+covered by the issue's supplied production passages. Name/domain similarity admits
+possible alternate sources for review without changing source ownership. Same-domain
+behavior, human approval, canonical records and legacy reviews remain unchanged.
+Cross-domain observations carry machine-readable attribution/rejection reasons;
+the offline, hash-checked historical JSON preview also exposes diagnostics and
+source eligibility. Existing negative and read-only/integrity tests are preserved.
+No paid calls, dependencies, migrations or artifact/accounting rewrites. Private
+production artifacts are absent: post-deployment replay of runs 32/35/36/38/39
+using README's existing viewer paths remains required for production acceptance.
+Validation: focused hybrid suite 98 passed; full offline suite 1,758 passed,
+18 expected private-artifact skips and one existing pytest deprecation warning.
+Lock, installed dependency compatibility and whitespace checks passed. Docker
+build/smoke checks require the unavailable local daemon socket.
+
 ## Hybrid published contact retention — issue #76 (2026-12-22)
 
 Hybrid extraction preserves same-domain contacts and adds deduplicated, explicitly

@@ -34,7 +34,7 @@ def contact_preview(database, row):
     """Derive contacts from original evidence without writes or provider access."""
     organization = retained_artifact(database, row, 'organization.json')
     evidence = retained_artifact(database, row, 'evidence.json')
-    eligible, _ = h.relevance_scope(evidence['sources'], organization)
+    eligible, scope = h.relevance_scope(evidence['sources'], organization)
     candidates = h.extract(eligible, h.host(organization.get('website', '')), organization)
     for contact in candidates['professional_contacts']:
         contact['publications'] = [dict(source_id=c['source_id'], url=s['url'], context=c['context'])
@@ -42,7 +42,11 @@ def contact_preview(database, row):
             if c['email']==contact['email'] and c['source_id'] in contact['evidence_ids'] and s['source_id']==c['source_id']]
     return dict(version='hybrid-contact-preview-1',
         professional_contacts=candidates['professional_contacts'],
-        review_candidates=candidates['review_candidates'])
+        review_candidates=candidates['review_candidates'],
+        attribution_diagnostics=[dict(email=c['email'],source_id=c['source_id'],
+            url=scope[c['source_id']]['url'],source_type=scope[c['source_id']]['source_type'],context=c['publication_context'],
+            **c['attribution']) for c in candidates['email_candidates'] if 'attribution' in c],
+        source_scope=scope)
 
 
 def register(app):

@@ -724,10 +724,10 @@ def test_historical_contact_preview_is_read_only_and_offline(prospect, monkeypat
         response.body['results'][0]['text'] += '\nContact jane@example.org'
         response.body['results'][0]['highlights'][0] += '\nContact jane@example.org'
         response.body['results'].extend([
-            dict(url='https://synthetic-business.net/contact', title='Synthetic business',
-                highlights=['Synthetic business\nContact email: Published@synthetic-business.net']),
+            dict(url='https://synthetic-business.net/contact', title='Business services',
+                highlights=['- Published@synthetic-business.net\n\nVendor contact: vendor@agency.com']),
             dict(url='https://mapquest.com/synthetic-business', title='Synthetic business',
-                highlights=['Synthetic business\nEmail: syntheticbusiness@aol.com'])])
+                highlights=['- **Phone:** +13477203394\n- **Emails:** syntheticbusiness@aol.com'])])
         return response
     monkeypatch.setattr(exa, 'post', with_contacts)
     def unsupported_name(output, pid):
@@ -764,12 +764,18 @@ def test_historical_contact_preview_is_read_only_and_offline(prospect, monkeypat
     assert response.status_code == 200
     for expected in (b'published@synthetic-business.net', b'syntheticbusiness@aol.com',
             b'review required', b'Third-party publication', b'Uncertain organization association',
-            b'https://synthetic-business.net/contact', b'Contact email:', b'unverified'):
+            b'https://synthetic-business.net/contact', b'Published@synthetic-business.net', b'unverified'):
         assert expected in response.data
     preview = client.get(f'/reviews2/runs/{run_id}/contacts')
     assert preview.status_code == 200
     assert len(preview.json['review_candidates']) == 2
     assert all(c['name'] == '' for c in preview.json['review_candidates'])
+    diagnostics = preview.json['attribution_diagnostics']
+    assert any(d['email']=='published@synthetic-business.net' and d['accepted']
+        and 'possible_alternative_website' in d['reason_codes'] for d in diagnostics)
+    assert any(d['email']=='vendor@agency.com' and not d['accepted']
+        and d['reason_codes']==['non_target_or_unpublished_context'] for d in diagnostics)
+    assert all('scope' in s and 'source_type' in s for s in preview.json['source_scope'].values())
     with closing(connect(path)) as db:
         assert '\n'.join(db.iterdump()) == before
     assert {p: p.read_bytes() for p in root.rglob('*') if p.is_file()} == files
@@ -780,3 +786,121 @@ def test_historical_contact_preview_is_read_only_and_offline(prospect, monkeypat
     assert b'Contact preview unavailable' in page.data
     assert b'published@synthetic-business.net' not in page.data
     assert client.get('/reviews2/runs/999999/contacts').status_code == 404
+
+
+# Public passages supplied in issue #78, not private production artifact replay.
+@pytest.mark.parametrize('name,website,url,title,text,expected', [
+    ('212 Contracting', 'http://www.212floormasters.com', 'https://212contracting.com/',
+     'Contractor Brooklyn NY',
+     '- 212contracting@gmail.com\n- (929) 909-0371 (9299090371%20)\n'
+     '- (917) 548-6464 (9175486464)\n- 718-636-2959 (7186362959)\n'
+     '- 201-996-1600 (2019961600)', ['212contracting@gmail.com']),
+    ('212 Contracting', 'http://www.212floormasters.com', 'https://212contracting.com/',
+     'Contractor Brooklyn NY',
+     '- We Cover 50 Miles Around\n- 450 Gates AveBrooklyn, NY 11216, EE. UU.\n'
+     '- We Accept:: Master Card, visa, amex, discover, eCHECK\n- 24/7 Services\n'
+     '- Mon to Sun 9 to 6\n- 212contracting@gmail.com\n- (929) 909-0371 (9299090371%20)',
+     ['212contracting@gmail.com']),
+    ('AH Law Firm', 'https://ahlawny.com/Contact/', 'https://ahlawny.com/Contact/',
+     'Contact Forms – AH LAW FIRM PLLC',
+     'ahlawny@aol.com, support@ahlawny.com,\nFAX - 347-720-3394 (555-123-4567)',
+     ['ahlawny@aol.com','support@ahlawny.com']),
+    ('AH Law Firm', 'https://ahlawny.com/Contact/', 'https://ahlawny.com/Contact/',
+     'Contact Forms – AH LAW FIRM PLLC',
+     '- ahlawny@aol.com\n- 16413 Hillside Ave, Jamaica, NY-11432, USA', ['ahlawny@aol.com']),
+    ('AH Law Firm', 'https://ahlawny.com/Contact/', 'https://ahlawfirmpllc.com/contact-us/',
+     'Contact AH Law Firm | Immigration Attorneys in Queens, NY',
+     '- attorney@ahlawfirmpllc.com', ['attorney@ahlawfirmpllc.com']),
+    ('AH Law Firm', 'https://ahlawny.com/Contact/', 'https://ahlawfirmpllc.com/terms-and-conditions/',
+     'Terms & Conditions',
+     'For help with the text messaging program, reply HELP\nto any message, call us at+1-347-720-3394,\n'
+     'or email attorney@ahlawfirmpllc.com.', ['attorney@ahlawfirmpllc.com']),
+    ('AH Law Firm', 'https://ahlawny.com/Contact/', 'https://exa.ai/library/place/mdtgw134wz6',
+     'AH Law Firm | Immigration Attorneys',
+     '- **Phone:** +13477203394\n- **Email:** ahlawny@aol.com\n'
+     '- **Website:** [https://ahlawfirmpllc.com/](https://ahlawfirmpllc.com/)', ['ahlawny@aol.com']),
+    ('AH Law Firm', 'https://ahlawny.com/Contact/', 'https://ahlawny.com/Contact/',
+     'Contact Forms', 'Emails:\n\n  ahlawny@aol.com ,\t support@ahlawny.com',
+     ['ahlawny@aol.com','support@ahlawny.com']),
+])
+def test_production_publication_passages(name, website, url, title, text, expected):
+    from nonprofit_leadgen import hybrid_evidence as h
+    org = dict(name=name, website=website, city='Brooklyn', postal_code='11216')
+    sources = [contact_source('e1',url,text,title), contact_source('e2',url,text.upper(),title)]
+    before = copy.deepcopy((org,sources))
+    eligible, scope = h.relevance_scope(sources,org)
+    assert len(eligible) == 2
+    if title in {'Contractor Brooklyn NY','Terms & Conditions'}:
+        assert scope['e1']['scope'] == 'possible_alternative_domain'
+    result = h.extract(eligible,h.host(website),org)
+    assert sorted(c['email'] for c in result['professional_contacts']+result['review_candidates']) == sorted(expected)
+    for contact in result['review_candidates']:
+        assert contact['name'] == ''
+        assert contact['status'] == 'unverified_review_required'
+        assert contact['evidence_ids'] == ['e1','e2']
+        assert len(contact['publications']) == 2
+        for publication in contact['publications']:
+            assert publication['url'] == url
+            assert any(publication['context'] in excerpt for excerpt in (text,text.upper()))
+            assert publication['source_type'] == h.source_type(sources[0],h.host(website))
+            assert publication['attribution']['accepted']
+            assert publication['attribution']['reason_codes']
+    passages, _, _ = h.build_passages([],result,sources)
+    assert {p['source_id'] for p in passages.values()} == {'e1','e2'}
+    assert all(any(p['text'] in excerpt for excerpt in (text,text.upper())) for p in passages.values())
+    assert (org,sources) == before
+    if h.host(url) != h.host(website):
+        assert h.source_type(sources[0],h.host(website)) != 'first_party'
+
+
+@pytest.mark.parametrize('text,url,title', [
+    ('- Vendor email: vendor@agency.com', 'https://ahlawfirmpllc.com/', 'AH Law Firm'),
+    ('Website by Example Design\nEmail: designer@agency.com', 'https://ahlawny.com/', 'AH Law Firm'),
+    ('Other Business LLC\n- office@otherbusiness.com', 'https://ahlawfirmpllc.com/', 'AH Law Firm'),
+    ('AH Law Firm\nOther Business LLC\nEmails: owner@otherbusiness.com', 'https://example.net/article', 'AH Law Firm'),
+    ('Our client Other Business publishes the following.\n- owner@otherbusiness.com', 'https://ahlawfirmpllc.com/news/', 'AH Law Firm'),
+    ('Another Company\n- owner@otherbusiness.com', 'https://example.net/article', 'AH Law Firm'),
+    ('A story mentioning AH Law Firm.\n- another@business.com', 'https://example.net/article', 'AH Law Firm'),
+    ('Email: publisher@directory.test', 'https://directory.test/ah-law-firm', 'AH Law Firm'),
+    ('Emails: info@facebook.com', 'https://facebook.com/ah-law-firm', 'AH Law Firm'),
+    ('Guessed: attorney@ahlawfirmpllc.com', 'https://ahlawfirmpllc.com/', 'AH Law Firm'),
+    ('Generated: ahlawny@aol.com', 'https://ahlawny.com/', 'AH Law Firm'),
+    ('Example: yourname@example.com', 'https://ahlawny.com/', 'AH Law Firm'),
+])
+def test_attribution_rejections_have_diagnostics(text,url,title):
+    from nonprofit_leadgen import hybrid_evidence as h
+    org = dict(name='AH Law Firm',website='https://ahlawny.com/')
+    result = h.extract([contact_source('e1',url,text,title)],h.host(org['website']),org)
+    assert not result['review_candidates'] and not result['professional_contacts']
+    assert result['email_candidates']
+    for candidate in result['email_candidates']:
+        assert not candidate['attribution']['accepted']
+        assert candidate['attribution']['reason_codes']
+        assert candidate in result['excluded_candidates']
+
+
+def test_neighboring_business_heading_is_retained_without_borrowing_article_prose():
+    from nonprofit_leadgen import hybrid_evidence as h
+    org = dict(name='AH Law Firm',website='https://ahlawny.com/')
+    sources = [contact_source('e1','https://directory.test/record',
+        'AH Law Firm\n\n**Emails:** ahlawny@aol.com','Business listing')]
+    result = h.extract(sources,h.host(org['website']),org)
+    contact, = result['review_candidates']
+    assert 'explicit_business_name' in contact['publications'][0]['attribution']['reason_codes']
+    assert contact['publications'][0]['context'] == sources[0]['excerpts'][0]
+
+
+@pytest.mark.parametrize('detail,text,reason', [
+    ({'phone':'347-720-3394'}, '**Phone:** +1 (347) 720-3394\n**Emails:** ahlawny@aol.com', 'matching_business_phone'),
+    ({'address':'16413 Hillside Ave'}, 'Emails: ahlawny@aol.com\n16413 Hillside Ave, Jamaica, NY', 'matching_business_address'),
+])
+def test_optional_retained_business_details_support_attribution(detail,text,reason):
+    from nonprofit_leadgen import hybrid_evidence as h
+    org = dict(name='AH Law Firm',website='https://ahlawny.com/',**detail)
+    source = contact_source('e1','https://directory.test/record',text,'Business listing')
+    eligible, scope = h.relevance_scope([source],org)
+    assert scope['e1']['scope'] == 'matching_business_details'
+    result = h.extract(eligible,h.host(org['website']),org)
+    candidate, = result['review_candidates']
+    assert reason in candidate['publications'][0]['attribution']['reason_codes']
+    assert candidate['status'] == 'unverified_review_required'
