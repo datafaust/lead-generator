@@ -723,7 +723,18 @@ website and up to three linked subpages; a small sufficiency assessment selects
 zero external searches (`website_only`), two material-gap searches
 (`website_plus_targeted`), or four searches when the website/assessment is
 unavailable or invalid (`full_fallback`). Exact assessment quotes must appear in
-retrieved pages. Local V3.3 filtering, extraction, bounded passages, structured
+retrieved pages. Each new assessment observation requires a categorical `kind`.
+Website-only routing requires supported identity and at least one surviving
+qualifying service, specialty, workflow, digital feature, customer segment or
+business development observation. Contact/location/identity, generic industry or
+marketing, leadership and ratings cannot qualify on their own. A local guard
+rejects obvious mislabeled contact boilerplate and hypothetical recommendations;
+it checks for grounded content beyond identity metadata without a provider call.
+It is a conservative lexical check, not proof of semantic entailment or live model
+accuracy. `assessment-output.json` retains the raw response; `assessment.json`
+records the `model_decision`, effective `decision` and `override_reasons`. An
+insufficient model decision is never promoted. Existing artifacts remain unchanged.
+Local V3.3 filtering, extraction, bounded passages, structured
 analysis and dossier assembly preserve source associations. Missing names,
 headcounts or other optional intelligence do not force escalation. Failed
 acquisition with a known settled response and no usable pages uses fallback;
