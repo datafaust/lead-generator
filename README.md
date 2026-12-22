@@ -775,10 +775,10 @@ bounded public excerpts go through the existing OpenRouter transport. The app do
 not directly crawl returned URLs. Provider acquisition is not independent source
 verification and does not establish factual accuracy or outreach permission.
 
-### Hybrid retained contact recovery (issue #76)
+### Hybrid retained contact recovery (issues #76 and #78)
 
 After normal deployment, open `/reviews2`, choose the original campaign and
-prospect, and select **Run 32**, **Run 35** or **Run 36** in its history. The
+prospect, and select **Run 32**, **Run 35**, **Run 36**, **Run 38** or **Run 39** in its history. The
 **Retained-evidence contact preview** appears alongside the original dossier.
 Select **Contact preview JSON and provenance** for a read-only JSON view, or open
 these paths directly on the existing viewer (using its normal authentication):
@@ -786,6 +786,8 @@ these paths directly on the existing viewer (using its normal authentication):
 - `/reviews2/runs/32/contacts`
 - `/reviews2/runs/35/contacts`
 - `/reviews2/runs/36/contacts`
+- `/reviews2/runs/38/contacts`
+- `/reviews2/runs/39/contacts`
 
 These GET requests only read the selected database and hash-checked
 `organization.json` and `evidence.json` in its existing `.preparation` directory.
@@ -798,9 +800,14 @@ preview rather than reconstructed evidence.
 
 The original omission occurred because extraction discarded addresses whose email
 domain differed from the seed website. Same-domain extraction remains intact.
-Additional observations now require explicit local contact labels and target
-attribution, rather than mere source eligibility. They are deduplicated without
-case sensitivity and retain publication text, source URLs and evidence IDs.
+Additional observations use original/possible alternative website relationships,
+target-specific titles or explicit business names together with local publication
+context. Retained public phone/address fields support attribution when present. An Email label is optional: bare mailbox lists, Markdown, plural labels,
+comma-separated addresses and site contact sentences can establish publication.
+Business-name/domain similarity supports review even with a generic SEO title; it
+does not establish official ownership. Unrelated article prose or another business
+heading cannot borrow attribution from a relevant source title. Observations are
+deduplicated without case sensitivity and retain publication text, source URLs and evidence IDs.
 Alternate-domain, public-provider and third-party contacts appear separately as
 **unverified, review required**. Source classification stays relative to the
 original website; alternate ownership and uncertain identity are never confirmed.
@@ -810,8 +817,16 @@ verification or outreach approval is granted.
 Expected pilot equivalents: run 32 retains `info@448management.com`; run 35 can
 expose `212contracting@gmail.com` while retaining identity uncertainty; run 36 can
 expose `attorney@ahlawfirmpllc.com` and directory-published `ahlawny@aol.com` with
-review reasons and provenance. Placeholder-only evidence remains unavailable.
+review reasons and provenance. Run 38 preserves `support@ahlawny.com` and exposes
+`ahlawny@aol.com`; run 39 exposes the same Gmail contact as run 35. Placeholder-only
+evidence remains unavailable.
 The heuristic deliberately abstains on ambiguous prose, missing target attribution,
-provider/support mailboxes and guesses. Synthetic offline regressions reproduce
-these cases; actual retained production artifacts are not included in the checkout
-and must be inspected locally with the steps above.
+publisher/platform mailboxes and guesses. The JSON preview includes
+`attribution_diagnostics` (per-publication `accepted`, machine-readable
+`reason_codes`, source classification, URL and excerpt) and `source_scope`
+(including excluded sources). Here `accepted` means eligible for candidate review,
+not contact approval. These diagnostics are also retained on extracted cross-domain
+email observations for new runs. There are no calibrated probability scores.
+Offline regressions use the public production passages supplied in issue #78;
+actual retained production artifacts are not included in the checkout and must
+be inspected locally with the steps above.
