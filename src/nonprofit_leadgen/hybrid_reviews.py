@@ -66,7 +66,7 @@ def register(app):
                 artifacts = [Path(p).name for p in diagnostic.get('artifacts', {})]
                 for field in ('dossier','evidence','citations','warnings','metrics'):
                     run[field] = json.loads(run[field + '_json'] or 'null')
-                run['diagnostics'] = None
+                run['diagnostics'] = diagnostic.get('validation')
         return render_template('hybrid_reviews.html', campaigns=campaigns, campaign=campaign,
             prospect=prospect, oid=oid, runs=runs, research_run=run, research_runs=[run] if run else [],
             research_sections=SECTIONS, safe_research_url=safe_url, artifacts=artifacts,

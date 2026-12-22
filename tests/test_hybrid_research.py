@@ -10,7 +10,8 @@ from contextlib import closing
 import pytest
 
 from nonprofit_leadgen import hybrid_research as hybrid, preparation, research
-from nonprofit_leadgen.research_schema import DOSSIER_SCHEMA
+from nonprofit_leadgen.research_schema import DOSSIER_SCHEMA, SECTIONS, DossierValidationError, validate_dossier
+from nonprofit_leadgen.research_identity import digest
 from nonprofit_leadgen.research_reuse import candidate
 from nonprofit_leadgen.storage import connect
 from nonprofit_leadgen.web import create_app
@@ -20,11 +21,12 @@ TEXT = 'Synthetic business provides specialized tax services with a secure docum
 
 
 class CompletionTransport:
-    def __init__(self, decision='sufficient', *, broken_analysis=False, unknown_cost=False):
+    def __init__(self, decision='sufficient', *, broken_analysis=False, unknown_cost=False, analysis_edit=None):
         self.calls = []
         self.decision = decision
         self.broken_analysis = broken_analysis
         self.unknown_cost = unknown_cost
+        self.analysis_edit = analysis_edit
 
     def _request(self, method, path, key, settings, payload):
         assert method == 'POST' and path == '/chat/completions'
@@ -48,6 +50,8 @@ class CompletionTransport:
                 research_limitations=['No independent identity or contact verification'],information_gaps=['Employee count unknown'])
             if self.broken_analysis:
                 output['organization_summary']['evidence_ids'] = ['invented']
+            if self.analysis_edit:
+                self.analysis_edit(output, pid)
         return dict(id='completion-' + str(len(self.calls)),provider='OpenAI',model=payload['model'],
             usage=dict(prompt_tokens=100,completion_tokens=200,cost=None if self.unknown_cost else .001),
             choices=[dict(finish_reason='stop',message=dict(role='assistant',content=json.dumps(output)))]), 0
@@ -186,6 +190,125 @@ def test_failures_retain_artifacts_and_charges(prospect,failure):
     if failure!='invalid_dossier':
         with pytest.raises(ValueError): hybrid.execute(path,oid,'business_paid',expected_run=run_id,completion_transport=llm,exa_transport=exa)
         assert len(exa.calls)==1
+
+
+def supported_analysis(output, pid):
+    output['organization_identity'].update(name='Synthetic business', match_status='confirmed')
+    output['services'] = [dict(text='Specialized tax services', kind='source_reported', evidence_ids=[pid])]
+    output['locations'] = [dict(text='Supported location', kind='observed', evidence_ids=[pid])]
+
+
+def retained_artifact(row, name):
+    manifest = json.loads(row['diagnostics_json'])['artifacts']
+    path = next(Path(p) for p in manifest if Path(p).name == name + '.json')
+    value = json.loads(path.read_text())
+    assert digest(value) == manifest[str(path)]
+    return value
+
+
+@pytest.mark.parametrize('section,kind', [('locations', 'source_reported'), ('scale_indicators', 'observed'), (None, None)])
+def test_optional_unsupported_findings_preserve_dossier_and_charges(prospect, section, kind):
+    path, oid = prospect
+    unsupported = dict(text='Queens (listed city in provided organization metadata).', kind=kind, evidence_ids=[])
+    def edit(output, pid):
+        supported_analysis(output, pid)
+        if section:
+            output[section].insert(0, copy.deepcopy(unsupported))
+    llm, exa = CompletionTransport(analysis_edit=edit), ExaTransport()
+    rid = hybrid.execute(path, oid, 'business_paid', completion_transport=llm, exa_transport=exa)
+    with closing(connect(path)) as db:
+        row = dict(db.execute('SELECT * FROM research_runs WHERE run_id=?', (rid,)).fetchone())
+        assert row['status'] == 'completed', row['error_code']
+        assert len(llm.calls) == 2 and len(exa.calls) == 1
+        assert json.loads(row['metrics_json'])['actual_cost'] == pytest.approx(.004)
+        assert preparation.reconcile(db) == pytest.approx(.004)
+    original = retained_artifact(row, 'assembly')
+    normalized = retained_artifact(row, 'normalized-assembly')
+    raw_analysis = json.loads(retained_artifact(row, 'analysis-output')['text'])
+    canonical = json.loads(row['dossier_json'])
+    expected = copy.deepcopy(original['dossier'])
+    if section:
+        assert expected[section].pop(0) == unsupported
+        assert raw_analysis[section][0] == unsupported
+        warning = f'Omitted unsupported factual finding: {section}[0]; empty evidence_ids (original finding retained in assembly.json)'
+        assert normalized['warnings'] == [warning]
+        assert warning in json.loads(row['warnings_json'])
+    else:
+        assert normalized['warnings'] == []
+    assert canonical == normalized['dossier'] == expected
+    assert canonical['services'][0]['evidence_ids'] == ['e1']
+    assert canonical['locations'][-1]['evidence_ids'] == ['e1']
+    for section_name in ('services', 'locations'):
+        association = next(a for a in original['claim_passages'] if a['section'] == section_name and a['source_ids'])
+        assert association['source_ids'] == ['e1'] and association['passage_ids']
+    validate_dossier(copy.deepcopy(canonical), json.loads(row['citations_json']))
+    client = create_app(path).test_client()
+    response = client.get(f'/reviews2?campaign=business_paid&organization_id={oid}&run_id={rid}')
+    if section:
+        assert warning.encode() in response.data
+    assert client.get(f'/reviews2/runs/{rid}/artifacts/normalized-assembly.json').status_code == 200
+    manifest = json.loads(row['diagnostics_json'])['artifacts']
+    normalized_path = next(Path(p) for p in manifest if Path(p).name == 'normalized-assembly.json')
+    normalized_path.write_text('{}')
+    assert client.get(f'/reviews2/runs/{rid}/artifacts/normalized-assembly.json').status_code == 409
+
+
+@pytest.mark.parametrize('section', SECTIONS)
+def test_normalization_covers_every_optional_finding_collection(section):
+    # A minimal schema-shaped dossier is enough here; semantic production checks
+    # are exercised through execute() above and below.
+    from test_research import dossier as make_dossier
+    original = make_dossier()
+    original[section] = [dict(text='Unsupported', kind='observed', evidence_ids=[]),
+        dict(text='Supported', kind='source_reported', evidence_ids=['e1']),
+        dict(text='Uncertain', kind='unknown', evidence_ids=[]),
+        dict(text='Inference', kind='hypothesis', evidence_ids=[])]
+    snapshot = copy.deepcopy(original)
+    canonical, warnings = hybrid.normalize_dossier(original)
+    assert original == snapshot
+    assert canonical[section] == snapshot[section][1:]
+    assert len(warnings) == 1 and f'{section}[0]' in warnings[0]
+
+
+@pytest.mark.parametrize('failure,error_code,error_path', [
+    ('identity', 'missing_evidence', 'organization_identity.evidence_ids'),
+    ('summary', 'missing_evidence', 'organization_summary.evidence_ids'),
+    ('unknown_reference', 'unknown_evidence_reference', 'services[0].evidence_ids[0]'),
+    ('malformed_optional', 'invalid_string', 'locations[0].text'),
+])
+def test_production_failures_retain_sanitized_diagnostics(prospect, monkeypatch, failure, error_code, error_path):
+    path, oid = prospect
+    def edit(output, pid):
+        supported_analysis(output, pid)
+        if failure in ('identity', 'summary'):
+            output['organization_' + failure]['evidence_ids'] = []
+        if failure == 'malformed_optional':
+            output['locations'].insert(0, dict(text='Sensitive\x00untrusted text', kind='observed', evidence_ids=[]))
+    if failure == 'unknown_reference':
+        assemble = hybrid.h.assemble
+        def invalid_reference(*args, **kwargs):
+            dossier, validation, associations = assemble(*args, **kwargs)
+            dossier['services'][0]['evidence_ids'] = ['unknown']
+            return dossier, validation, associations
+        monkeypatch.setattr(hybrid.h, 'assemble', invalid_reference)
+    rid = hybrid.execute(path, oid, 'business_paid', completion_transport=CompletionTransport(analysis_edit=edit), exa_transport=ExaTransport())
+    with closing(connect(path)) as db:
+        row = dict(db.execute('SELECT * FROM research_runs WHERE run_id=?', (rid,)).fetchone())
+        assert row['status'] == 'failed' and row['dossier_json'] is None
+        assert row['error_code'] == 'hybrid_execution_failed_DossierValidationError'
+        assert preparation.reconcile(db) == pytest.approx(.004)
+    diagnostic = retained_artifact(row, 'validation-diagnostic')
+    error = diagnostic['errors'][0]
+    assert error['code'] == error_code and error['path'] == error_path
+    assert error['message'] and 'Sensitive' not in json.dumps(error)
+    assert 'synthetic-test-key' not in json.dumps(diagnostic)
+    assert 'synthetic-exa-key' not in json.dumps(diagnostic)
+    assert json.loads(row['diagnostics_json'])['validation'] == diagnostic
+    client = create_app(path).test_client()
+    response = client.get(f'/reviews2?campaign=business_paid&organization_id={oid}&run_id={rid}')
+    assert error['message'].encode() in response.data and error_path.encode() in response.data
+    assert b'Diagnostic artifact unavailable' not in response.data
+    assert client.get(f'/reviews2/runs/{rid}/artifacts/validation-diagnostic.json').status_code == 200
 
 
 def test_operator_denial_blocks_without_calls(prospect):
