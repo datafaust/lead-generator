@@ -351,3 +351,61 @@ def test_workspace_displays_effective_ceiling(prospect, monkeypatch, value, disp
     response = create_app(path).test_client().get('/reviews2')
     assert response.status_code == 200
     assert f'cumulative hybrid spending ceiling (${display})'.encode() in response.data
+
+
+def test_prospect_lookup_matching_isolation_and_safe_names(prospect, monkeypatch):
+    path, oid = prospect
+    from nonprofit_leadgen.campaigns import enroll
+    with closing(connect(path)) as db:
+        duplicate = add(db, name='Synthetic business', street_address='2 Example St')
+        hostile = add(db, name='<img src=x onerror=alert(1)> 100%_\\ Café ÉQUIPE')
+        outside = add(db, name='Outside campaign')
+        enroll(db, outside, 'nonprofit_paid')
+        db.execute('DELETE FROM campaign_memberships WHERE organization_id=? AND campaign_id=?', (outside, 'business_paid'))
+        for i in range(25):
+            add(db, name=f'Bounded match {i:02}')
+        db.commit()
+        before = '\n'.join(db.iterdump())
+    monkeypatch.setattr(hybrid, 'execute', lambda *a, **kw: pytest.fail('Lookup must not start research'))
+    client = create_app(path).test_client()
+
+    def lookup(q, campaign='business_paid'):
+        return client.get('/reviews2/prospects', query_string=dict(q=q, campaign=campaign))
+
+    assert {r['organization_id'] for r in lookup('tHeTiC BUS').json['prospects']} == {oid, duplicate}
+    for query in ('%', '_', '\\', 'café équipe', '<img'):
+        assert lookup(query).json == {'prospects': [{'organization_id': hostile, 'name': '<img src=x onerror=alert(1)> 100%_\\ Café ÉQUIPE'}]}
+    assert lookup('outside').json == {'prospects': []}
+    assert lookup('outside', 'nonprofit_paid').json['prospects'][0]['organization_id'] == outside
+    assert len(lookup('bounded').json['prospects']) == 20
+    for query in ('', '   ', 'no such prospect', "' OR 1=1 --"):
+        assert lookup(query).json == {'prospects': []}
+    assert lookup('x' * 101).status_code == 400
+    assert lookup('x', 'x' * 65).status_code == 400
+    assert lookup('x', 'missing').status_code == 404
+    assert lookup('x', "' OR 1=1 --").status_code == 404
+    assert client.get('/reviews2/prospects?q=x&campaign=business_paid', headers={'Host': 'hostile.invalid'}).status_code == 400
+    assert client.get(f'/reviews2?organization_id={outside}').status_code == 404
+    assert client.get('/reviews2?organization_id=invalid').status_code == 404
+    assert client.get('/reviews2?organization_id=').status_code == 404
+    page = client.get('/reviews2', query_string=dict(organization_id=hostile))
+    assert b'<img src=x' not in page.data and b'&lt;img' in page.data
+    assert b'/static/hybrid-picker.js' in page.data
+    assert b'<select name="organization_id"' not in page.data
+    with closing(connect(path)) as db:
+        assert '\n'.join(db.iterdump()) == before
+
+
+def test_workspace_default_and_empty_campaign(prospect):
+    path, oid = prospect
+    with closing(connect(path)) as db:
+        first = add(db, name='A first prospect')
+        db.commit()
+    client = create_app(path).test_client()
+    assert f'id="prospect-id" value="{first}"'.encode() in client.get('/reviews2').data
+    assert f'id="prospect-id" value="{first}"'.encode() in client.get('/reviews2?campaign=missing').data
+    empty = client.get('/reviews2?campaign=nonprofit_paid')
+    assert empty.status_code == 200
+    assert b'id="prospect-id" value=""' in empty.data
+    assert b'Type a prospect name' in empty.data
+    assert b'authorize_paid' not in empty.data

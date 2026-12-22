@@ -11,10 +11,31 @@ from .research import encoded
 from .research_schema import SECTIONS, safe_url
 from .research_identity import digest
 from .storage import connect
+from .migrations import read_only
+from .web import MAX_QUERY_LENGTH, _like_pattern
 from .verification import load_json
 
 
 def register(app):
+    @app.get('/reviews2/prospects')
+    def hybrid_prospects():
+        query = request.args.get('q', '').strip()
+        campaign = request.args.get('campaign', '')
+        if len(query) > MAX_QUERY_LENGTH or len(campaign) > 64:
+            abort(400)
+        with closing(read_only(app.config['LEAD_DB_PATH'])) as db:
+            if not db.execute('SELECT 1 FROM campaigns WHERE campaign_id=? LIMIT 1', (campaign,)).fetchone():
+                abort(404)
+            # SQLite LIKE only folds ASCII; fold names locally for Unicode names too.
+            db.create_function('casefold', 1, str.casefold, deterministic=True)
+            matches = []
+            if query:
+                matches = [dict(r) for r in db.execute("""SELECT o.organization_id,o.name
+                    FROM organizations o JOIN campaign_memberships m USING(organization_id)
+                    WHERE m.campaign_id=? AND casefold(o.name) LIKE ? ESCAPE '\\'
+                    ORDER BY o.name,o.organization_id LIMIT 20""", (campaign, _like_pattern(query.casefold())))]
+        return dict(prospects=matches)
+
     @app.get('/reviews2')
     def hybrid_workspace():
         try:
@@ -28,12 +49,14 @@ def register(app):
             campaigns = [r[0] for r in db.execute('SELECT DISTINCT campaign_id FROM campaigns')]
             if campaign not in campaigns:
                 campaign = campaigns[0] if campaigns else ''
-            prospects = [dict(r) for r in db.execute('''SELECT o.organization_id,o.name FROM organizations o
-                JOIN campaign_memberships m USING(organization_id) WHERE m.campaign_id=? ORDER BY o.name''',(campaign,))]
-            if oid is None and prospects:
-                oid = prospects[0]['organization_id']
-            if oid is not None and not any(p['organization_id'] == oid for p in prospects):
+            sql = """SELECT o.organization_id,o.name FROM organizations o
+                JOIN campaign_memberships m USING(organization_id) WHERE m.campaign_id=?"""
+            prospect = db.execute(sql + (' AND o.organization_id=?' if oid is not None else
+                ' ORDER BY o.name,o.organization_id LIMIT 1'),
+                (campaign, oid) if oid is not None else (campaign,)).fetchone()
+            if oid is not None and prospect is None:
                 abort(404)
+            oid = prospect['organization_id'] if prospect else None
             runs = [dict(r) for r in db.execute('SELECT * FROM research_runs WHERE organization_id=? AND campaign_id=? AND prompt_version=? ORDER BY run_id DESC', (oid,campaign,hybrid.VERSION))]
             run = next((r for r in runs if r['run_id'] == selected), None) if selected is not None else (runs[0] if runs else None)
             if selected is not None and run is None:
@@ -46,7 +69,7 @@ def register(app):
                     run[field] = json.loads(run[field + '_json'] or 'null')
                 run['diagnostics'] = None
         return render_template('hybrid_reviews.html', campaigns=campaigns, campaign=campaign,
-            prospects=prospects, oid=oid, runs=runs, research_run=run, research_runs=[run] if run else [],
+            prospect=prospect, oid=oid, runs=runs, research_run=run, research_runs=[run] if run else [],
             research_sections=SECTIONS, safe_research_url=safe_url, artifacts=artifacts,
             hybrid_workspace=True, csrf_token=app.config['DRAFT_CSRF_TOKEN'],
             hybrid_batch_budget=f'{budget:.2f}' if budget == round(budget, 2) else str(budget),
