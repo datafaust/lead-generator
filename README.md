@@ -774,3 +774,44 @@ Direct Exa calls send only bounded public identity/search data to `api.exa.ai`;
 bounded public excerpts go through the existing OpenRouter transport. The app does
 not directly crawl returned URLs. Provider acquisition is not independent source
 verification and does not establish factual accuracy or outreach permission.
+
+### Hybrid retained contact recovery (issue #76)
+
+After normal deployment, open `/reviews2`, choose the original campaign and
+prospect, and select **Run 32**, **Run 35** or **Run 36** in its history. The
+**Retained-evidence contact preview** appears alongside the original dossier.
+Select **Contact preview JSON and provenance** for a read-only JSON view, or open
+these paths directly on the existing viewer (using its normal authentication):
+
+- `/reviews2/runs/32/contacts`
+- `/reviews2/runs/35/contacts`
+- `/reviews2/runs/36/contacts`
+
+These GET requests only read the selected database and hash-checked
+`organization.json` and `evidence.json` in its existing `.preparation` directory.
+They work with pre-fix artifacts, do not require Exa/OpenRouter credentials and
+never run acquisition, analysis or paid research. Do not click **Rerun hybrid
+research** to recover historical contacts. No dossier, run record, canonical
+website/contact, accounting artifact or hash is rewritten; the derived preview
+is not persisted. Missing or changed retained artifacts produce an unavailable
+preview rather than reconstructed evidence.
+
+The original omission occurred because extraction discarded addresses whose email
+domain differed from the seed website. Same-domain extraction remains intact.
+Additional observations now require explicit local contact labels and target
+attribution, rather than mere source eligibility. They are deduplicated without
+case sensitivity and retain publication text, source URLs and evidence IDs.
+Alternate-domain, public-provider and third-party contacts appear separately as
+**unverified, review required**. Source classification stays relative to the
+original website; alternate ownership and uncertain identity are never confirmed.
+No personal identity is inferred from a mailbox and no acceptance, deliverability
+verification or outreach approval is granted.
+
+Expected pilot equivalents: run 32 retains `info@448management.com`; run 35 can
+expose `212contracting@gmail.com` while retaining identity uncertainty; run 36 can
+expose `attorney@ahlawfirmpllc.com` and directory-published `ahlawny@aol.com` with
+review reasons and provenance. Placeholder-only evidence remains unavailable.
+The heuristic deliberately abstains on ambiguous prose, missing target attribution,
+provider/support mailboxes and guesses. Synthetic offline regressions reproduce
+these cases; actual retained production artifacts are not included in the checkout
+and must be inspected locally with the steps above.

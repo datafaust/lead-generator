@@ -20,6 +20,21 @@
 {% if diag.output_retained and research_run.status != 'completed' %}<details><summary>Unvalidated research output — not accepted as factual information.</summary><pre>{{ diag.output_text }}</pre></details>{% endif %}
 {% elif research_run.status in ('failed','incomplete','uncertain','interrupted') %}<p>Diagnostic artifact unavailable. Original output and specific validation error were not retained.</p>{% endif %}
 {% for warning in research_run.warnings or [] %}<p class="warning">{{ warning }}</p>{% endfor %}
+{% if hybrid_workspace %}
+<h3>Retained-evidence contact preview</h3>
+<p>Read-only local derivation alongside the original dossier; no paid requests or historical changes. Publication does not verify identity, deliverability, contact acceptance or outreach approval.</p>
+{% if research_run.contact_preview_error %}<p class="warning">{{ research_run.contact_preview_error }}</p>{% else %}
+<p><a href="{{ url_for('hybrid_contacts',run_id=research_run.run_id) }}">Contact preview JSON and provenance</a></p>
+<h4>Published same-domain candidates · unverified</h4>
+<ul>{% for c in research_run.contact_preview.professional_contacts %}<li>{{ c.email }} · {{ c.role }} · evidence {{ c.evidence_ids|join(', ') }}
+<ul>{% for p in c.publications %}<li>{{ p.source_id }} · {% if safe_research_url(p.url) %}<a href="{{ p.url }}" target="_blank" rel="noopener noreferrer">{{ p.url }}</a>{% endif %}<blockquote>{{ p.context }}</blockquote></li>{% endfor %}</ul>
+</li>{% else %}<li>None recovered.</li>{% endfor %}</ul>
+<h4>Published business contacts · unverified · review required</h4>
+<ul>{% for c in research_run.contact_preview.review_candidates %}<li>{{ c.email }} · {{ c.review_reasons|join('; ') }}<br>{{ c.association }} · evidence {{ c.evidence_ids|join(', ') }}
+<ul>{% for p in c.publications %}<li>{{ p.source_id }} · {% if safe_research_url(p.url) %}<a href="{{ p.url }}" target="_blank" rel="noopener noreferrer">{{ p.url }}</a>{% endif %} · {{ p.source_type }}<blockquote>{{ p.context }}</blockquote></li>{% endfor %}</ul>
+</li>{% else %}<li>None recovered from explicit target contact context.</li>{% endfor %}</ul>
+{% endif %}
+{% endif %}
 {% if research_run.dossier %}{% set d=research_run.dossier %}
 <h3>{{ d.organization_identity.name }} · model-reported identity match {{ d.organization_identity.match_status }} · unverified</h3>
 {% if safe_research_url(d.organization_identity.website) %}<p><a href="{{ d.organization_identity.website }}" target="_blank" rel="noopener noreferrer">Reported official website</a></p>{% endif %}

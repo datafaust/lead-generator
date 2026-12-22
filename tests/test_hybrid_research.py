@@ -632,3 +632,151 @@ def test_picker_selection_and_stale_paid_form(prospect, monkeypatch, mode):
     fields['authorize_paid'] = 'yes'
     assert client.post('/reviews2/research', data=fields).status_code == 303
     assert calls == [(path, b, 'business_paid', history[b])]
+
+
+def contact_source(sid, url, text, title=''):
+    return dict(source_id=sid, url=url, title=title, excerpts=[text], provider_date=None, search_numbers=[1])
+
+
+def test_contact_retention_and_exact_passages():
+    from nonprofit_leadgen import hybrid_evidence as h
+    org = dict(name='448 Property Management', website='https://www.448management.com')
+    sources = [contact_source('e2', org['website']+'/contact.php', 'Contact INFO@448management.com'),
+        contact_source('e3', org['website']+'/locations/brooklyn.shtml', 'Email info@448management.com')]
+    result = h.extract(sources, h.host(org['website']), org)
+    assert result['professional_contacts'] == [dict(name='', role='General business inquiries',
+        email='info@448management.com', evidence_ids=['e2','e3'])]
+    assert not result['review_candidates']
+    passages, _, _ = h.build_passages([], result, sources)
+    assert {p['source_id'] for p in passages.values()} == {'e2','e3'}
+    assert all(p['text'] in sources[i]['excerpts'][0] for i, p in enumerate(passages.values()))
+
+
+@pytest.mark.parametrize('name,website,url,text,title,email,reason', [
+    ('212 Contracting', 'http://www.212floormasters.com', 'https://212contracting.com/',
+     '212 Contracting\nContact us\nPhone: 212-555-0123\nEmail: 212contracting@gmail.com',
+     '212 Contracting', '212contracting@gmail.com', 'Public email provider'),
+    ('AH Law Firm', 'https://ahlawny.com/Contact/', 'https://ahlawfirmpllc.com/contact-us/',
+     'AH Law Firm PLLC\nEmail: attorney@ahlawfirmpllc.com',
+     'AH Law Firm PLLC contact', 'attorney@ahlawfirmpllc.com', 'Alternative website domain'),
+    ('AH Law Firm', 'https://ahlawny.com/Contact/', 'https://mapquest.com/us/ah-law-firm',
+     'AH Law Firm\nEmail: ahlawny@aol.com',
+     'AH Law Firm business listing', 'ahlawny@aol.com', 'Third-party publication'),
+    ('AH Law Firm', 'https://ahlawny.com/Contact/', 'https://mapquest.com/us/ah-law-firm',
+     'Email: ahlawny@aol.com', 'AH Law Firm business listing', 'ahlawny@aol.com', 'Third-party publication'),
+    ('212 Contracting', 'http://www.212floormasters.com', 'https://212contracting.com/',
+     '212 Contracting offers renovations in New York. Contact email: 212contracting@gmail.com',
+     '212 Contracting', '212contracting@gmail.com', 'Public email provider'),
+])
+def test_published_review_contacts(name, website, url, text, title, email, reason):
+    from nonprofit_leadgen import hybrid_evidence as h
+    org = dict(name=name, website=website)
+    sources = [contact_source('e5', url, text, title),
+        contact_source('e12', url+'terms/', text.replace(email, email.upper()), title)]
+    original = copy.deepcopy((org, sources))
+    eligible, _ = h.relevance_scope(sources, org)
+    result = h.extract(eligible, h.host(website), org)
+    assert not result['professional_contacts'] and not result['unresolved_emails']
+    c, = result['review_candidates']
+    assert c['email'] == email and c['name'] == ''
+    assert c['status'] == 'unverified_review_required'
+    assert reason in c['review_reasons']
+    assert 'Uncertain organization association' in c['review_reasons']
+    assert c['evidence_ids'] == ['e5','e12']
+    assert [p['url'] for p in c['publications']] == [s['url'] for s in sources]
+    passages, _, unresolved = h.build_passages([], result, sources)
+    assert not unresolved
+    assert {p['source_id'] for p in passages.values()} == {'e5','e12'}
+    assert all(p['origin'] == 'review_contact_candidate' for p in passages.values())
+    assert (org, sources) == original
+    assert all(h.source_type(s, h.host(website)) != 'first_party' for s in sources)
+
+
+@pytest.mark.parametrize('text,url', [
+    ('AH Law Firm works with other businesses.\nOther Business LLC\nEmail: owner@otherbusiness.com', 'https://example.net/article'),
+    ('AH Law Firm\nVendor contact: vendor@vendor.com', 'https://example.net/article'),
+    ('AH Law Firm\nDirectory support email: support@mapquest.com', 'https://mapquest.com/listing'),
+    ('AH Law Firm\nContact privacy@facebook.com', 'https://facebook.com/ah-law-firm'),
+    ('AH Law Firm\nGuessed email: attorney@ahlawfirmpllc.com', 'https://example.net/article'),
+    ('AH Law Firm\nEmail: [email protected]', 'https://ahlawfirmpllc.com/contact'),
+    ('AH Law Firm\n\nUnrelated company\nEmail: office@other.com', 'https://example.net/article'),
+    ('AH Law Firm\nContact directory@mapquest.com', 'https://mapquest.com/listing'),
+    ('A story mentioning AH Law Firm. Contact another@business.com', 'https://example.net/article'),
+    ('AH Law Firm\nContact Other Business email: office@otherbusiness.com', 'https://example.net/article'),
+    ('AH Law Firm\nContact info@facebook.com', 'https://facebook.com/ah-law-firm'),
+])
+def test_unattributed_mailboxes_are_not_retained(text, url):
+    from nonprofit_leadgen import hybrid_evidence as h
+    org = dict(name='AH Law Firm', website='https://ahlawny.com')
+    sources = [contact_source('e1', url, text, 'AH Law Firm')]
+    result = h.extract(sources, h.host(org['website']), org)
+    assert not result['professional_contacts']
+    assert not result['review_candidates']
+    assert not result['unresolved_emails']
+
+
+def test_historical_contact_preview_is_read_only_and_offline(prospect, monkeypatch):
+    path, oid = prospect
+    llm, exa = CompletionTransport('insufficient'), ExaTransport()
+    original_post = exa.post
+    def with_contacts(url, **kwargs):
+        response = original_post(url, **kwargs)
+        response.body['results'][0]['text'] += '\nContact jane@example.org'
+        response.body['results'][0]['highlights'][0] += '\nContact jane@example.org'
+        response.body['results'].extend([
+            dict(url='https://synthetic-business.net/contact', title='Synthetic business',
+                highlights=['Synthetic business\nContact email: Published@synthetic-business.net']),
+            dict(url='https://mapquest.com/synthetic-business', title='Synthetic business',
+                highlights=['Synthetic business\nEmail: syntheticbusiness@aol.com'])])
+        return response
+    monkeypatch.setattr(exa, 'post', with_contacts)
+    def unsupported_name(output, pid):
+        output['professional_contacts'] = [dict(name='Invented Person',role='Owner',
+            email='published@synthetic-business.net',evidence_ids=[pid])]
+    llm.analysis_edit = unsupported_name
+    run_id = hybrid.execute(path, oid, 'business_paid', completion_transport=llm, exa_transport=exa)
+    with closing(connect(path)) as db:
+        row = dict(db.execute('SELECT * FROM research_runs WHERE run_id=?', (run_id,)).fetchone())
+        dossier = json.loads(row['dossier_json'])
+        assert row['status'] == 'completed'
+        assert dossier['organization_identity']['match_status'] == 'uncertain'
+        assert all(c['email'] != 'published@synthetic-business.net' for c in dossier['professional_contacts'])
+        root = Path(str(path)+'.preparation') / str(json.loads(row['configuration_json'])['preparation_run_id'])
+        # Emulate the old artifact shape, whose extracted review candidates had
+        # no display metadata. Recovery must read sources rather than trust it.
+        evidence_path = root/'evidence.json'
+        evidence = json.loads(evidence_path.read_text())
+        evidence['candidates']['review_candidates'] = [dict(email='published@synthetic-business.net', source_id='e2', context='old')]
+        evidence_path.write_text(json.dumps(evidence))
+        manifest = json.loads(row['diagnostics_json'])
+        manifest['artifacts'][str(evidence_path)] = digest(evidence)
+        db.execute('UPDATE research_runs SET diagnostics_json=? WHERE run_id=?', (json.dumps(manifest), run_id))
+        db.commit()
+    app = create_app(path); app.config['TESTING'] = True
+    client = app.test_client()
+    with closing(connect(path)) as db:
+        before = '\n'.join(db.iterdump())
+    files = {p: p.read_bytes() for p in root.rglob('*') if p.is_file()}
+    def forbidden(*args, **kwargs): raise AssertionError('No provider or execution calls in preview')
+    monkeypatch.setattr(hybrid.Pipeline, 'run', forbidden)
+    monkeypatch.setattr(hybrid, 'execute', forbidden)
+    response = client.get(f'/reviews2?campaign=business_paid&organization_id={oid}&run_id={run_id}')
+    assert response.status_code == 200
+    for expected in (b'published@synthetic-business.net', b'syntheticbusiness@aol.com',
+            b'review required', b'Third-party publication', b'Uncertain organization association',
+            b'https://synthetic-business.net/contact', b'Contact email:', b'unverified'):
+        assert expected in response.data
+    preview = client.get(f'/reviews2/runs/{run_id}/contacts')
+    assert preview.status_code == 200
+    assert len(preview.json['review_candidates']) == 2
+    assert all(c['name'] == '' for c in preview.json['review_candidates'])
+    with closing(connect(path)) as db:
+        assert '\n'.join(db.iterdump()) == before
+    assert {p: p.read_bytes() for p in root.rglob('*') if p.is_file()} == files
+    # Corrupt artifacts fail closed and do not leak the content or filesystem path.
+    evidence_path.write_text('{}')
+    assert client.get(f'/reviews2/runs/{run_id}/contacts').status_code == 409
+    page = client.get(f'/reviews2?campaign=business_paid&organization_id={oid}&run_id={run_id}')
+    assert b'Contact preview unavailable' in page.data
+    assert b'published@synthetic-business.net' not in page.data
+    assert client.get('/reviews2/runs/999999/contacts').status_code == 404

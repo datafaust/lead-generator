@@ -166,7 +166,7 @@ class Pipeline:
         self.save('retrieval', retrieval)
         sources = h.normalize(retrieval)
         eligible, scope = h.relevance_scope(sources, organization)
-        candidates = h.extract(eligible, h.host(website))
+        candidates = h.extract(eligible, h.host(website), organization)
         filtered = h.filter_sources(eligible, 40000, h.host(website))
         if not filtered:
             raise ValueError('no_relevant_hybrid_evidence')
