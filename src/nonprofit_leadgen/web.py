@@ -483,6 +483,8 @@ def create_app(db_path="data/nonprofits.db", *, review_directory=None):
         register_hybrid_reviews(app)
         from .daily_outreach import register as register_daily_outreach
         register_daily_outreach(app)
+        from .usage import register as register_usage
+        register_usage(app)
     if review_directory is not None:
         from .review import register
         register(app, review_directory)

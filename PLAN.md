@@ -1,3 +1,23 @@
+## Pipeline Usage & Costs dashboard — issue #84 (2026-12-23)
+
+Adds read-only `/usage` and navigation with known actual USD totals, pipeline and
+step shares, success counts/averages, tokens/durations and linked executions.
+Defaults to All time; calendar filters use America/New_York without timestamp
+rewrites. Reuses preparation billing journals, stored research/draft metrics and
+manifest-checked historical artifacts. Provider request IDs deduplicate charges;
+missing-ID copies can match input fingerprints within an execution. Journals take
+precedence, known aggregate remainders remain unattributed, and missing/conflicting
+sources are disclosed. Reservations and estimates never enter actual totals;
+failed paid work remains included and reused research is not an email charge.
+No schema, provider, prompt, spending-control, hold or dispatch changes. No paid
+calls, private production data, historical mutations or deployment. README records
+source precedence, date/average semantics, aggregate-only identity limitations and
+read-only post-deployment acceptance, including historical run 41. Synthetic
+five-step reconciliation reproduces $0.020869 without application hardcoding.
+Validation: 19 focused dashboard tests passed; the final full offline suite passed
+1,824 tests with 18 expected private-artifact skips and one existing pytest
+deprecation warning. Lockfile, dependency compatibility and whitespace checks passed. Docker build/smoke unavailable: no local Docker daemon socket.
+
 ## Daily Outreach inbox — issue #82 (2026-12-23)
 
 Adds `/outreach` with bounded manual preparation from completed V3.3 research,
