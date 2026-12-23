@@ -89,6 +89,62 @@ Open `http://127.0.0.1:5055/` for the local lead viewer. The list shows 50 organ
 
 On an organization's detail page, click **Record sent email**, enter the local date and time the email was sent, and click **Save contact record**. The landing-page row shows **Contacted** and the latest sent date and time; the detail page lists the latest 30 entries. Earlier entries remain stored. This is a manual record only and sends no email. Dates are stored as entered local wall times without a timezone; use the same timezone consistently. Contact history and UTC recording timestamps stay in the local `email_contacts` SQLite table until the database is removed. Existing databases gain this table automatically without changing imported records. The form uses the viewer's existing per-process form token and request-size limit, and accepts only a valid date and time. No new external dependencies or services are used.
 
+### Daily Outreach inbox
+
+Open `/outreach` to prepare and edit drafts from existing completed Hybrid Research
+V3.3 dossiers. Expand **Prepare from completed hybrid research**, select a campaign,
+choose 1–20 prospects, enter an explicit additional spending allowance (up to $0.25),
+and check the authorization box. This synchronous operation uses retained artifacts
+only: no new searches, research runs, contact acceptance or email sending. Keep the
+page open until it returns; inspect the inbox before submitting again after a timeout.
+Successful drafts remain available if another prospect fails. Three consecutive
+unusable results stop preparation. Unknown charges and existing accounting holds
+stop further dispatch without retries; use the existing accounting review process.
+
+The default is OpenRouter `openai/gpt-5-mini`, pinned to the existing OpenAI routing
+and privacy policy, minimal reasoning, 2,000 output tokens and zero retries. Optional
+`LEAD_GENERATOR_OUTREACH_MODEL` selects another `openai/…` model compatible with
+that routing and structured output. For another model, explicitly set conservative
+`LEAD_GENERATOR_OUTREACH_INPUT_USD_PER_MILLION` and
+`LEAD_GENERATOR_OUTREACH_OUTPUT_USD_PER_MILLION` reservation rates. Default model
+rates are $0.25 input / $2 output per million tokens; actual provider charges are
+reconciled with the existing persistent journals. Reservations cannot hard-cap an
+in-flight provider charge.
+
+Select a queue row to edit recipient selection, subject and body beside the selected
+opportunity, exact supporting findings/passages, URLs, contact provenance and research
+limitations. **Save changes**, **Defer** and **Skip** each retain a revision; save before
+**Next prospect**. Missing recipients stay **needs-contact**. Published candidates are
+unverified and deliverability is untested. Generation audit shows model, prompt,
+settings, usage and actual cost; original text and saved revisions remain inspectable.
+All email claims require human review: valid evidence references do not prove entailment.
+
+Canonical `outreach_drafts`, `prospect_reviews` and `preparation_runs` retain these
+records without a schema change or deployment setup. Preparation uses the existing
+production lock and shared accounting. Organizations with any existing canonical draft,
+a previous inbox attempt, prior-contact history, suppression or applicable holds are
+excluded, including across campaigns. Failed and skipped attempts are not implicitly
+retried (a budget stop before dispatch permits a new explicit allowance); regeneration never overwrites edits. Source-only citations lacking exact
+retained supporting passages cannot ground these drafts. Evidence and bounded public
+contact publications reach the existing OpenRouter/OpenAI destination; private notes
+and outreach history remain local.
+
+Post-deployment acceptance using existing production research (owner only):
+
+1. Open `/outreach`; choose a campaign with an eligible completed V3.3 dossier and
+   no earlier draft/contact history. Authorize one draft with an explicit allowance.
+2. Open its row. Compare the displayed observation, exact passages, source links,
+   recipient provenance and limitations with **Complete hybrid research dossier**.
+   Inspect model, usage and cost under **Generation audit**.
+3. Edit and save twice, reload, and check **Original generated draft** and **Saved
+   revisions**. Clear the recipient and save; confirm **needs-contact**. Restore a
+   published candidate only after reviewing its provenance and suitability.
+4. Prepare again: the same organization must not receive another initial draft.
+   Confirm `/reviews` and `/reviews2` still work and no research run was added.
+   Use **Defer**, **Skip** and **Next prospect** to check queue navigation. No sending
+   action exists. Real draft quality still needs owner evaluation; development uses
+   offline synthetic providers and disposable databases only.
+
 ### Local outreach drafts
 
 Start your locally installed Ollama service before generating a draft. The detail page reads Ollama's local installed-model list and offers available generation models in a dropdown. Embedding models are excluded. The default selection is `OLLAMA_MODEL` when installed, otherwise `qwen2.5:7b` when installed, otherwise the first available model. If Ollama is unavailable or no generation model is installed, generation is disabled with an explanation. The app never downloads a model. The detail page also offers five outreach objectives, three tones, short or medium length, and optional instructions. Generate creates a new saved draft; it never replaces an earlier one. Edit the subject and body and choose **Save edits** to persist changes, or use **Copy subject and body** to copy the current text. There is no send action.

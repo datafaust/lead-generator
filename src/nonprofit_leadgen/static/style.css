@@ -10,3 +10,10 @@ blockquote { border-left: 3px solid #8796a5; padding-left: 1rem; overflow-wrap: 
 #prospect-results { list-style: none; margin: 0; padding: 0; max-height: 18rem; overflow-y: auto; border: 1px solid #ccd8dd; background: white; }
 #prospect-results [role=option] { padding: .5rem; cursor: pointer; overflow-wrap: anywhere; }
 #prospect-results [role=option]:hover, #prospect-results [aria-selected=true] { background: #e6f3ef; }
+
+.outreach-workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1rem; }
+.outreach-workspace input, .outreach-workspace textarea, .outreach-workspace select { width: 100%; }
+.outreach-workspace pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.outreach-workspace blockquote { margin: 1rem 0; padding-left: 1rem; border-left: 3px solid #ccc; }
+@media (max-width: 800px) { .outreach-workspace { grid-template-columns: 1fr; } }
+.outreach-prepare input[type=checkbox] { width: auto; display: inline; }

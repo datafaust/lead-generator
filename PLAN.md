@@ -1,3 +1,20 @@
+## Daily Outreach inbox — issue #82 (2026-12-23)
+
+Adds `/outreach` with bounded manual preparation from completed V3.3 research,
+editable drafts beside exact retained supporting passages and contact provenance,
+needs-contact classification, immutable originals and saved revisions. Reuses
+canonical schema-7 draft/review/preparation records, shared locking and persistent
+OpenRouter accounting; no migration or deployment configuration is required.
+Default GPT-5-mini uses minimal reasoning, 2,000 output tokens and no tools/retries.
+Explicit additional allowance is capped at $0.25 for up to 20 prospects. Prior contact,
+suppression and existing drafts/attempts prevent duplicate initial preparation.
+Partial successes survive content failures; financial/integrity holds stop dispatch.
+README includes post-deployment acceptance using existing research. No paid calls,
+sending, contact acceptance, scheduling, historical artifact changes or deployment.
+Validation: CI offline runner 1,805 passed, 18 private-artifact skips and one existing
+pytest deprecation warning; 20 inbox tests passed. Lock, installed-dependency and
+whitespace checks passed. Docker build/smoke unavailable: no local daemon socket.
+
 ## Meaningful hybrid website evidence — issue #80 (2026-12-22)
 
 New website assessments require observation categories. Supported identity plus
