@@ -165,6 +165,8 @@ def register(app):
             if record is None:
                 abort(404)
             row = review_row(record)
+            if row['details'].get('generator') == 'daily-outreach-1':
+                return redirect(url_for('outreach_inbox', draft=review_id), code=303)
             organization = db.execute('SELECT * FROM organizations WHERE organization_id=?',
                                       (row['organization_id'],)).fetchone()
             preparation = db.execute('SELECT * FROM preparation_runs WHERE preparation_run_id=?',

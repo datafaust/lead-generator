@@ -63,6 +63,12 @@ class OpenRouterVerifier:
         return self._complete(content, v.PROMPT, v.SEMANTIC_SCHEMA,
             lambda text, metrics: v.validate_answer(text, targets, docs, selected, metrics))
 
+    def build_payload(self, content, prompt, schema):
+        return completion_payload(content, prompt, schema)
+
+    def reserve_payload(self, payload):
+        return completion_reservation(payload)
+
     def _complete(self, content, prompt, schema, validate):
         """Shared bounded no-tools completion; validators cannot request more calls."""
         if self.stopped:
@@ -70,8 +76,8 @@ class OpenRouterVerifier:
         key = os.environ.get('OPENROUTER_API_KEY', '')
         if not re.fullmatch(r'[A-Za-z0-9_.-]{12,512}', key):
             raise self.failure('missing_or_invalid_openrouter_key', systemic=False)
-        payload = completion_payload(content, prompt, schema)
-        reservation = completion_reservation(payload)
+        payload = self.build_payload(content, prompt, schema)
+        reservation = self.reserve_payload(payload)
         started = time.monotonic()
         with open(self.directory / 'lock', 'a', opener=lambda path, flags: os.open(path, flags, 0o600)) as lock:
             try:
@@ -80,7 +86,7 @@ class OpenRouterVerifier:
                 raise self.failure('concurrent_verification') from None
             config = self.directory / 'allowance.json'
             if not config.exists():
-                v.write_json(config, dict(budget=self.budget, model=MODEL, started_at=v.now()))
+                v.write_json(config, dict(budget=self.budget, model=self.settings.model, started_at=v.now()))
             if v.load_json(config)['budget'] != self.budget:
                 raise self.failure('journal_budget_mismatch')
             charged = 0

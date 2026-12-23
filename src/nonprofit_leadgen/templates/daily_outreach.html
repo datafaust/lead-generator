@@ -1,0 +1,54 @@
+{% extends 'base.html' %}
+{% block title %}Daily Outreach{% endblock %}
+{% block content %}
+<h1>Daily Outreach</h1>
+<p>Drafts only. Research and published contacts are unverified. Review all claims and recipient suitability before use.</p>
+<details><summary>Prepare from completed hybrid research</summary>
+<form method="post" action="{{ url_for('outreach_prepare') }}" class="panel action-panel outreach-prepare">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <label>Campaign <select name="campaign">{% for campaign in campaigns %}<option>{{ campaign }}</option>{% endfor %}</select></label>
+  <label>Maximum drafts <input type="number" name="limit" min="1" max="20" value="10" required></label>
+  <label>Additional spending allowance (USD, at most $0.25) <input type="number" name="allowance" min="0.001" max="0.25" step="0.001" required></label>
+  <label><input type="checkbox" name="authorize_paid" value="yes" required> Authorize this bounded paid preparation using retained evidence</label>
+  <button>Prepare drafts</button>
+</form></details>
+<div class="table-scroll"><table>
+<thead><tr><th>Organization</th><th>Category</th><th>Recipient candidate</th><th>Subject / opportunity</th><th>Status</th><th>Research</th><th>Updated</th></tr></thead>
+<tbody>{% for row in rows %}{% set d = row.details %}<tr>
+<td><a href="{{ url_for('outreach_inbox', draft=row.prospect_review_id) }}">{{ row.name }}</a></td><td>{{ row.category or 'Unknown' }}</td>
+<td>{% if d.recipient is defined and d.recipient is not none %}{{ d.context.contacts[d.recipient].email }} (unverified){% else %}Needs contact{% endif %}</td>
+<td>{{ row.subject or d.error or d.get('answer', {}).get('abstention_reason', '') }}</td><td>{{ d.state }}</td>
+<td><a href="{{ url_for('hybrid_workspace', campaign=row.campaign_id, organization_id=row.organization_id, run_id=row.research_run_id) }}">Run {{ row.research_run_id }}</a></td><td>{{ row.updated_at }}</td>
+</tr>{% else %}<tr><td colspan="7">No drafts prepared yet.</td></tr>{% endfor %}</tbody></table></div>
+{% if current %}{% set d = current.details %}
+<h2>{{ current.name }}</h2>
+<div class="outreach-workspace">
+<section class="panel action-panel">
+{% if current.draft_id %}
+<form method="post" action="{{ url_for('outreach_save', rid=current.prospect_review_id) }}">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="revision" value="{{ d.revision }}">
+<label>Recipient candidate (unverified)<select name="recipient"><option value="">Needs contact</option>{% for contact in d.context.contacts %}<option value="{{ loop.index0 }}" {% if d.recipient == loop.index0 %}selected{% endif %}>{{ contact.name }} {{ contact.role }} — {{ contact.email }}</option>{% endfor %}</select></label>
+<label>Subject<input name="subject" value="{{ current.subject }}" maxlength="200" required></label>
+<label>Email body<textarea name="body" rows="18" maxlength="4000" required>{{ current.body }}</textarea></label>
+<button name="action" value="save">Save changes</button> <button name="action" value="defer">Defer</button> <button name="action" value="skip">Skip</button>
+</form>
+{% else %}<p>{{ d.error or d.get('answer', {}).get('abstention_reason', 'No usable draft') }}</p>{% endif %}
+{% if next_row %}<p><a href="{{ url_for('outreach_inbox', draft=next_row.prospect_review_id) }}">Next prospect</a> (save changes first)</p>{% endif %}
+<details><summary>Original generated draft</summary><h3>{{ current.generated_subject or '' }}</h3><pre>{{ current.generated_body or '' }}</pre></details>
+<details><summary>Saved revisions ({{ d.revisions|length }})</summary>{% for revision in d.revisions %}<p>{{ revision.saved_at }} — {{ revision.state }} — recipient candidate {{ revision.recipient }}</p><h3>{{ revision.subject }}</h3><pre>{{ revision.body }}</pre>{% endfor %}</details>
+</section>
+<section class="panel">
+<h3>Conditional consulting opportunity</h3><p>{{ d.get('answer', {}).get('opportunity', '') }}</p>
+<p>All generated wording requires human review. Reference validation does not establish that an email claim follows from the evidence.</p>
+<ul>{% for warning in d.get('review_warnings', []) %}<li>{{ warning }}</li>{% endfor %}</ul>
+{% for claim in d.get('context', {}).get('claims', []) %}{% if claim.id in d.get('answer', {}).get('evidence_ids', []) %}
+<h4>{{ claim.id }}</h4><p>{{ claim.finding }}</p>{% for ref in claim.references %}<blockquote>{{ ref.quote }}</blockquote>{% if ref.url|website_href %}<a href="{{ ref.url|website_href }}" target="_blank" rel="noopener noreferrer">{{ ref.url }}</a>{% endif %}<p>Passage {{ ref.passage_id }}</p>{% endfor %}
+{% endif %}{% endfor %}
+<h3>Contact provenance</h3>
+{% if d.recipient is defined and d.recipient is not none %}{% set contact = d.context.contacts[d.recipient] %}<p>{{ contact.name }} {{ contact.role }} {{ contact.email }} — unverified; deliverability untested; suitability requires review.</p>{% for ref in contact.publications %}<blockquote>{{ ref.context }}</blockquote>{% if ref.url|website_href %}<a href="{{ ref.url|website_href }}" target="_blank" rel="noopener noreferrer">{{ ref.url }}</a>{% endif %}{% endfor %}{% else %}<p>Needs contact. No address has been fabricated or accepted.</p>{% endif %}
+<h3>Research limitations and uncertainties</h3><ul>{% for item in d.get('context', {}).get('limitations', []) + d.get('answer', {}).get('uncertainties', []) %}<li>{{ item }}</li>{% endfor %}</ul>
+<p><a href="{{ url_for('hybrid_workspace', campaign=current.campaign_id, organization_id=current.organization_id, run_id=current.research_run_id) }}">Complete hybrid research dossier — run {{ current.research_run_id }}</a></p>
+<details><summary>Generation audit</summary><p>Model: {{ d.model }} · Prompt: {{ d.prompt_version }} · Review revision {{ d.revision }}</p><pre>{{ d.get('metrics', {})|tojson(indent=2) }}</pre><pre>{{ d.get('generation_settings', {})|tojson(indent=2) }}</pre></details>
+</section></div>
+{% endif %}
+{% endblock %}

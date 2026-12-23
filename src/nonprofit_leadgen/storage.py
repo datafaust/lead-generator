@@ -54,8 +54,8 @@ def save_outreach_draft(db, organization_id, objective, tone, length, model, res
     return cursor.lastrowid
 
 
-def edit_outreach_draft(db, draft_id, organization_id, subject, body):
-    with db:
+def edit_outreach_draft(db, draft_id, organization_id, subject, body, *, commit=True):
+    with db if commit else nullcontext():
         cursor = db.execute("""UPDATE outreach_drafts SET edited_subject=?, edited_body=?, status='edited'
             WHERE draft_id=? AND organization_id=?""", (subject, body, draft_id, organization_id))
     return cursor.rowcount == 1
