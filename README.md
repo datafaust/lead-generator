@@ -145,6 +145,79 @@ Post-deployment acceptance using existing production research (owner only):
    action exists. Real draft quality still needs owner evaluation; development uses
    offline synthetic providers and disposable databases only.
 
+### Usage & Costs dashboard
+
+Open **Usage & Costs** (`/usage`) for known actual USD spending across Hybrid
+research/dossiers and Daily Outreach draft preparation. All time is the default;
+Today, Last 7 days and Last 30 days use America/New_York calendar days, including
+today. An entire execution belongs to its start date. Stored timestamps are not
+changed; legacy timestamps without an offset are interpreted as UTC.
+
+Expand each pipeline for steps sorted by cost, token/duration summaries, and
+individual executions linked to existing research/outreach inspection pages.
+Successful results mean completed research runs or retained generated drafts;
+abstentions/failures still contribute incurred charges. Average cost per successful
+result is **all known pipeline charges / successful results**, not just charges on
+successful requests. Zero successful results displays N/A.
+
+Reporting sources and assumptions:
+
+- Reads canonical research runs (`hybrid-research-*`), Daily Outreach prospect
+  reviews, and their existing preparation billing journals. It does not include
+  legacy research modes, isolated pilot workspaces or local manual Ollama drafts.
+- Settled per-request journals take precedence; stored call metrics and
+  manifest/hash-checked completion/acquisition/stage artifacts recover missing
+  historical usage. A known run aggregate can supply an unattributed remainder;
+  it is never added again on top of its constituent requests. Sub-picodollar
+  binary-float drift in legacy rollups is ignored for remainder comparisons.
+- Provider request IDs deduplicate across journals, database metrics, artifacts
+  and executions (Exa/OpenRouter have separate namespaces). Input fingerprints
+  match copies lacking IDs within an execution; distinct known request IDs remain
+  distinct even with identical inputs. Duplicate execution records retain the
+  charge on the earliest encountered research/review record. Conflicting amounts
+  are disclosed, using journal precedence within an execution. Aggregate-only
+  records without request identity cannot be reconciled across executions.
+- Reservation amounts never enter spending. Unsettled requests and executions
+  without usage remain unknown. Estimates are shown separately and excluded from
+  actual expenditure and percentage denominators. Known zero is distinct from
+  unknown. Missing/corrupt sources and conflicts display incomplete-accounting
+  warnings; token and duration sums include available fields only.
+- Research stages use verified assessment/planner/analysis output bindings and
+  Exa endpoint receipts. Unsupported attribution remains Other / unattributed.
+  Draft costs include only their own paid generation, never reused research.
+  Aggregate/fallback rows are records, not reliable provider-request counts.
+- Reporting uses read-only SQLite and bounded local journal reads. It does not
+  reconcile holds, modify historical records, call providers, create jobs, or
+  require a migration, additional configuration or external service.
+
+Post-deployment acceptance (read-only; use existing production runs, no generation):
+
+1. Open `/usage`; verify All time is selected, both pipelines appear, and expand
+   their steps/executions. Check that `/reviews`, `/reviews2` and `/outreach` still
+   open and the execution links select the associated research or draft.
+2. Locate existing AH Law Firm research run 41. Where the retained receipts are
+   available, reconcile acquisition $0.002, assessment $0.00080375, planning
+   $0.0004095, searches $0.014 and dossier $0.00365575: total $0.020869.
+   Missing evidence must show warnings/unattributed or unknown costs, not an
+   invented step allocation. This is an acceptance example, not application data.
+3. Compare a previously prepared Daily Outreach draft's generation audit with its
+   execution cost; confirm reuse adds no research charge. Inspect any failed paid
+   attempts and unknown charges. Shares should use known actual amounts only.
+4. Switch date filters and confirm New York calendar boundaries, then restore
+   All time. Opening/filtering pages must not create runs, change holds or alter
+   historical records. Do not prepare new paid work for this acceptance check.
+
+Offline validation: `uv run --locked --extra web pytest -q tests/test_usage.py`
+covers the synthetic five-step reconciliation, both pipelines, reuse, failures,
+estimates/unknowns/zero, reservations, deduplication, artifact fallback/integrity,
+read-only normal Flask navigation and New York DST boundaries. Run the complete
+suite with `uv run --locked --extra web python scripts/test-offline.py`.
+Validation results: 19 focused tests and 1,824 full offline tests passed, with
+18 expected private-artifact skips and one existing pytest deprecation warning.
+Lock/dependency and whitespace checks passed. Docker build/smoke checks were
+unavailable because the local Docker daemon socket is absent. Private production
+artifacts were not accessed during development.
+
 ### Local outreach drafts
 
 Start your locally installed Ollama service before generating a draft. The detail page reads Ollama's local installed-model list and offers available generation models in a dropdown. Embedding models are excluded. The default selection is `OLLAMA_MODEL` when installed, otherwise `qwen2.5:7b` when installed, otherwise the first available model. If Ollama is unavailable or no generation model is installed, generation is disabled with an explanation. The app never downloads a model. The detail page also offers five outreach objectives, three tones, short or medium length, and optional instructions. Generate creates a new saved draft; it never replaces an earlier one. Edit the subject and body and choose **Save edits** to persist changes, or use **Copy subject and body** to copy the current text. There is no send action.

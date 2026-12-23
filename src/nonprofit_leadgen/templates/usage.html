@@ -1,0 +1,44 @@
+{% extends 'base.html' %}
+{% block title %}Usage & Costs{% endblock %}
+{% macro money(value) %}${{ '%.8f'|format(value) }}{% endmacro %}
+{% macro optional(value) %}{{ value if value is not none else 'Unknown' }}{% endmacro %}
+{% block content %}
+<div class="page-intro"><h1>Usage &amp; Costs</h1></div>
+<form method="get" class="filters">
+  <label for="period">Reporting period</label>
+  <select name="period" id="period">
+    {% for value,label in [('all','All time'),('today','Today'),('7','Last 7 days'),('30','Last 30 days')] %}
+    <option value="{{ value }}" {% if period == value %}selected{% endif %}>{{ label }}</option>
+    {% endfor %}
+  </select>
+  <button type="submit">Apply</button>
+</form>
+<p>Calendar boundaries: America/New_York. Executions are assigned to their start date; stored timestamps are unchanged.</p>
+<h2>Known actual expenditure: {{ money(total) }}</h2>
+{% if incomplete %}<p role="status"><strong>Incomplete accounting:</strong> {{ unknown }} request(s) or execution(s) have unknown actual charges. Missing charges are not zero. Source gaps or conflicts are listed below.</p>{% endif %}
+<p>Provider-reported USD only. Reservations are excluded. Percentages use known actual charges. Averages include failed execution charges divided by successful results; they are partial when accounting is incomplete. Unknown token fields and durations are omitted from sums.</p>
+{% for key,pipeline in pipelines.items() %}
+<details open class="panel">
+  <summary><strong>{{ pipeline.name }} — {{ money(pipeline.actual) }} ({{ '%.1f'|format(pipeline.share) }}%)</strong></summary>
+  <p>{{ pipeline.executions|length }} executions · {{ pipeline.successes }} successful results · Average per successful result: {% if pipeline.average is not none %}{{ money(pipeline.average) }}{% else %}N/A{% endif %}</p>
+  <p>{{ pipeline.unknown }} unknown charge(s). Estimates (excluded from actual total): {{ money(pipeline.estimated) }}.</p>
+  {% for warning in pipeline.warnings %}<p role="status">{{ warning }}. Accounting may be incomplete.</p>{% endfor %}
+  <div class="table-scroll"><table>
+    <thead><tr><th>Processing step</th><th>Actual USD</th><th>Pipeline share</th><th>Requests / records</th><th>Input tokens</th><th>Output tokens</th><th>Cached input</th><th>Reasoning</th><th>Seconds</th><th>Unknown charges</th></tr></thead>
+    <tbody>{% for step in pipeline.steps %}<tr>
+      <td>{{ step.name }}</td><td><strong>{{ money(step.actual) }}</strong></td><td>{{ '%.1f'|format(step.share) }}%</td><td>{{ step.requests }}</td>
+      {% for field in ['input_tokens','output_tokens','cached_input_tokens','reasoning_tokens','wall_seconds'] %}<td>{{ optional(step[field]) }}</td>{% endfor %}<td>{{ step.unknown }}</td>
+    </tr>{% else %}<tr><td colspan="10">No executions in this period.</td></tr>{% endfor %}</tbody>
+  </table></div>
+  <details><summary>Individual executions</summary>
+    <div class="table-scroll"><table>
+      <thead><tr><th>Organization / execution</th><th>Started (New York)</th><th>Model / provider</th><th>Actual USD</th><th>Status</th><th>Unknown charges</th></tr></thead>
+      <tbody>{% for execution in pipeline.executions|reverse %}<tr>
+        <td>{% if key == 'research' and execution.row.prompt_version == 'hybrid-research-3.3' %}<a href="{{ url_for('hybrid_workspace', organization_id=execution.row.organization_id, campaign=execution.row.campaign_id, run_id=execution.id) }}">{{ execution.name }} · #{{ execution.id }}</a>{% elif key == 'research' %}<a href="{{ url_for('detail', lead_id=execution.row.organization_id, research_run=execution.id) }}#research">{{ execution.name }} · #{{ execution.id }}</a>{% else %}<a href="{{ url_for('outreach_inbox', draft=execution.id) }}">{{ execution.name }} · #{{ execution.id }}</a>{% endif %}</td>
+        <td>{{ execution.display_date }}</td><td>{{ execution.model or 'Unknown model' }} / {{ execution.providers|sort|join(', ') }}</td><td>{{ money(execution.actual) }}</td><td>{{ execution.status }}</td><td>{{ execution.unknown }}</td>
+      </tr>{% endfor %}</tbody>
+    </table></div>
+  </details>
+</details>
+{% endfor %}
+{% endblock %}
